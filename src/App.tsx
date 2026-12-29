@@ -1,20 +1,35 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useMemo } from "react";
+import { AppSettingsProvider } from "./components/AppSettingsProvider";
 import { MainWindow } from "./pages/MainWindow";
 import { NotePreviewWindow } from "./pages/NotePreviewWindow";
 import { QuickSearchWindow } from "./pages/QuickSearchWindow";
+import { getWindowKind } from "./platform/runtime";
 import "./App.css";
 
+const WINDOW_TITLES: Record<ReturnType<typeof getWindowKind>, string> = {
+  main: "Quick Note",
+  "quick-search": "Quick Search · Quick Note",
+  "note-preview": "Note Preview · Quick Note",
+};
+
 function App() {
-  switch (getCurrentWindow().label) {
-    case "quick-search":
-      return <QuickSearchWindow />;
+  const windowKind = useMemo(() => getWindowKind(), []);
 
-    case "note-preview":
-      return <NotePreviewWindow />;
+  useEffect(() => {
+    document.title = WINDOW_TITLES[windowKind];
+  }, [windowKind]);
 
-    default:
-      return <MainWindow />;
-  }
+  return (
+    <AppSettingsProvider>
+      {windowKind === "quick-search" ? (
+        <QuickSearchWindow />
+      ) : windowKind === "note-preview" ? (
+        <NotePreviewWindow />
+      ) : (
+        <MainWindow />
+      )}
+    </AppSettingsProvider>
+  );
 }
 
 export default App;

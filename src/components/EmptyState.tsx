@@ -1,18 +1,151 @@
-type EmptyStateProps = {
-  onCreateNote: () => void;
-};
+import { BrandMark } from "./BrandMark";
+import { AlertIcon, NoteIcon, PlusIcon, SearchIcon } from "./icons";
 
-export function EmptyState({ onCreateNote }: EmptyStateProps) {
-  return (
-    <section className="empty-state">
-      <p className="eyebrow">No note selected</p>
-      <h2>Start with a quick note.</h2>
-      <p>
-        Create a note, add a few tags, and switch between notes from the list.
-      </p>
-      <button type="button" onClick={onCreateNote}>
-        New note
-      </button>
-    </section>
-  );
+type EmptyStateProps =
+  | { mode: "loading" }
+  | { mode: "no-notes"; onCreateNote: () => void; tip?: string | null }
+  | { mode: "no-results"; query: string; onClearSearch: () => void }
+  | { mode: "no-selection"; onCreateNote: () => void }
+  | { mode: "error"; onRetry: () => void };
+
+/**
+ * Right-hand workspace placeholder. Each mode explains what happened and
+ * offers the single most useful next action instead of leaving a blank panel.
+ */
+export function EmptyState(props: EmptyStateProps) {
+  switch (props.mode) {
+    case "loading":
+      return (
+        <section
+          className="empty-state"
+          data-testid="empty-state"
+          data-empty-mode="loading"
+          aria-busy="true"
+        >
+          <div className="empty-medallion" aria-hidden="true">
+            <span className="spinner spinner-large" />
+          </div>
+          <p className="eyebrow">Loading</p>
+          <h2>Gathering your notes…</h2>
+          <p className="empty-description">This only takes a moment.</p>
+        </section>
+      );
+
+    case "error":
+      return (
+        <section
+          className="empty-state"
+          data-testid="empty-state"
+          data-empty-mode="error"
+        >
+          <div className="empty-medallion empty-medallion-error" aria-hidden="true">
+            <AlertIcon size={34} />
+          </div>
+          <p className="eyebrow">Storage issue</p>
+          <h2>Your notes couldn&apos;t be loaded.</h2>
+          <p className="empty-description">
+            Local storage or the database did not answer. Your notes are safe —
+            try loading them again.
+          </p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="primary-button"
+              onClick={props.onRetry}
+              data-testid="empty-retry"
+            >
+              Try again
+            </button>
+          </div>
+        </section>
+      );
+
+    case "no-results":
+      return (
+        <section
+          className="empty-state"
+          data-testid="empty-state"
+          data-empty-mode="no-results"
+        >
+          <div className="empty-medallion" aria-hidden="true">
+            <SearchIcon size={32} />
+          </div>
+          <p className="eyebrow">No matches</p>
+          <h2>Nothing matches that search.</h2>
+          <p className="empty-description">
+            No notes match &ldquo;{props.query.trim()}&rdquo;. Try another word,
+            or search for a #tag.
+          </p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={props.onClearSearch}
+              data-testid="clear-search-empty"
+            >
+              Clear search
+            </button>
+          </div>
+        </section>
+      );
+
+    case "no-selection":
+      return (
+        <section
+          className="empty-state"
+          data-testid="empty-state"
+          data-empty-mode="no-selection"
+        >
+          <div className="empty-medallion" aria-hidden="true">
+            <NoteIcon size={32} />
+          </div>
+          <p className="eyebrow">Nothing open</p>
+          <h2>Pick a note to start.</h2>
+          <p className="empty-description">
+            Choose a note from the list, or create a fresh one.
+          </p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="primary-button"
+              onClick={props.onCreateNote}
+            >
+              <PlusIcon size={16} />
+              Create a note
+            </button>
+          </div>
+        </section>
+      );
+
+    case "no-notes":
+    default:
+      return (
+        <section
+          className="empty-state"
+          data-testid="empty-state"
+          data-empty-mode="no-notes"
+        >
+          <div className="empty-medallion empty-medallion-brand" aria-hidden="true">
+            <BrandMark size={58} />
+          </div>
+          <p className="eyebrow">A clean page</p>
+          <h2>Start with a quick note.</h2>
+          <p className="empty-description">
+            Capture a thought, add a few tags, and find it again in seconds.
+          </p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="primary-button"
+              onClick={props.onCreateNote}
+              data-testid="empty-create-note"
+            >
+              <PlusIcon size={16} />
+              Create a note
+            </button>
+          </div>
+          {props.tip ? <p className="empty-tip">{props.tip}</p> : null}
+        </section>
+      );
+  }
 }

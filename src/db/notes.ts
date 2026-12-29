@@ -2,45 +2,8 @@ import type { Note } from "../types/note";
 import { getDatabase } from "./client";
 import { replaceNoteTags } from "./tags";
 import type { ParsedQuery } from "../search/parseQuery";
-
-type NoteRow = {
-  id: string;
-  title: string;
-  content: string;
-  created_at: string;
-  updated_at: string;
-  tag_name: string | null;
-};
-
-function rowToNote(row: NoteRow): Note {
-  return {
-    id: row.id,
-    title: row.title,
-    content: row.content,
-    tags: [],
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
-function rowsToNotes(rows: NoteRow[]): Note[] {
-  const notesById = new Map<string, Note>();
-
-  for (const row of rows) {
-    let note = notesById.get(row.id);
-
-    if (!note) {
-      note = rowToNote(row);
-      notesById.set(row.id, note);
-    }
-
-    if (row.tag_name !== null) {
-      note.tags.push(row.tag_name);
-    }
-  }
-
-  return [...notesById.values()];
-}
+import { containsPattern } from "../search/like";
+import { rowsToNotes, type NoteRow } from "./transform";
 
 async function selectNotes(
   whereClause = "",
@@ -73,6 +36,12 @@ export function listNotes(): Promise<Note[]> {
   return selectNotes();
 }
 
+export async function getNoteById(noteId: string): Promise<Note | null> {
+  const notes = await selectNotes("WHERE n.id = $1", [noteId]);
+
+  return notes[0] ?? null;
+}
+
 export function searchNotes(query: ParsedQuery): Promise<Note[]> {
   switch (query.type) {
     case "recent":
@@ -95,10 +64,10 @@ export function searchNotes(query: ParsedQuery): Promise<Note[]> {
     case "text":
       return selectNotes(
         `
-        WHERE n.title LIKE $1
-           OR n.content LIKE $1
+        WHERE n.title LIKE $1 ESCAPE '!'
+           OR n.content LIKE $1 ESCAPE '!'
         `,
-        [`%${query.value}%`],
+        [containsPattern(query.value)],
       );
   }
 }

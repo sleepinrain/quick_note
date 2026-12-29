@@ -1,18 +1,31 @@
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  hideNotePreview,
+  hideQuickSearch,
+  openNotePreview,
+  showQuickSearch,
+} from "../desktop/commands";
 
-export async function showQuickSearchWindow(): Promise<void> {
-  const quickSearchWindow =
-    await WebviewWindow.getByLabel("quick-search");
-
-  if (!quickSearchWindow) {
-    throw new Error("Quick search window is not available");
-  }
-
-  await quickSearchWindow.show();
-  await quickSearchWindow.setFocus();
+/**
+ * Compatibility wrappers around the desktop commands. Window visibility is
+ * owned by the Rust backend so position, focus events, and the "close to tray"
+ * rules stay consistent no matter which window triggered the change.
+ */
+export function showQuickSearchWindow(): Promise<void> {
+  return showQuickSearch();
 }
 
 export function hideCurrentWindow(): Promise<void> {
-  return getCurrentWindow().hide();
+  return hideQuickSearch();
+}
+
+export function hideQuickSearchWindow(): Promise<void> {
+  return hideQuickSearch();
+}
+
+export function showNotePreview(noteId: string): Promise<void> {
+  return openNotePreview(noteId);
+}
+
+export function hideNotePreviewWindow(): Promise<void> {
+  return hideNotePreview();
 }
