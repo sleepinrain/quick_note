@@ -80,7 +80,7 @@ Quick Note 是一个从零搭建、用于学习和实践的桌面笔记项目。
 
 ### 方式一：使用 GitHub Release 安装包（推荐给最终用户）
 
-1. 打开仓库的 [Releases](https://github.com/sleepinrain/quick_note/releases) 页面，下载 `v0.1.0` 的 Windows 安装包（`Quick Note_0.1.0_x64-setup.exe`）。
+1. 打开仓库的 [Releases](https://github.com/sleepinrain/quick_note/releases) 页面，下载 `v0.1.0` 的 Windows 安装包（`Quick-Note_0.1.0_x64-setup.exe`）。
 2. 双击安装。安装程序为当前用户安装，无需管理员权限；安装完成后从开始菜单/桌面启动 **Quick Note**。
 3. 首次启动会创建本地数据库；拖动鼠标到屏幕底部托盘区可找到 Quick Note 图标。
 
@@ -204,6 +204,7 @@ src-tauri/target/release/bundle/nsis/Quick Note_0.1.0_x64-setup.exe
 
 - 安装模式：`currentUser`（当前用户）；
 - 安装语言：English / 简体中文；
+- 本地构建文件名为 `Quick Note_0.1.0_x64-setup.exe`；上传到 GitHub Release 时资产名会规范化为 `Quick-Note_0.1.0_x64-setup.exe`；
 - 版本号来源：`package.json` 与 `src-tauri/Cargo.toml`（均为 `0.1.0`），同时写入 `src-tauri/tauri.conf.json`；
 - 应用图标由 `design/icon.png` 经 `npx tauri icon design/icon.png` 生成到 `src-tauri/icons/`；
 - 发布新版本时，请同步更新 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本号，并更新 `docs/release-notes/` 中的发布说明。
