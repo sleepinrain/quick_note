@@ -1,0 +1,4 @@
+# Playwright traces, screenshots and other per-test artifacts
+test-results/
+# Playwright HTML report
+playwright-report/
