@@ -53,6 +53,8 @@ pub fn run() {
             commands::open_note_preview,
             commands::edit_note_in_main,
             commands::hide_note_preview,
+            commands::open_quick_note,
+            commands::hide_quick_note,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

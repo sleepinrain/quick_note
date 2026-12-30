@@ -3,7 +3,8 @@
  *
  * Pipeline: markdown-it (raw HTML disabled, GFM-ish defaults, linkify, breaks,
  * typographer) → markdown-it-task-lists (read-only checkboxes) → highlight.js
- * for fenced/indented code → DOMPurify with a tight tag/attribute allowlist.
+ * for fenced/indented code → DOMPurify with a tight tag/attribute allowlist →
+ * KaTeX math slots injected after sanitization (KaTeX runs with trust off).
  *
  * The exported function is synchronous and DOM-free at the call site so it can
  * also run in unit tests: in a browser/Tauri WebView DOMPurify sanitizes the
@@ -16,6 +17,11 @@ import type { RendererRule, Token } from "markdown-it";
 import taskLists from "markdown-it-task-lists";
 import hljs from "highlight.js/lib/common";
 import DOMPurify from "dompurify";
+import {
+  createMathRenderEnv,
+  injectMathSlots,
+  markdownMathPlugin,
+} from "./markdownMath";
 
 const ALLOWED_TAGS = [
   "a",
@@ -144,7 +150,8 @@ function inlineText(token: Token): string {
     if (
       child.type === "text" ||
       child.type === "code_inline" ||
-      child.type === "image"
+      child.type === "image" ||
+      child.type === "math_inline"
     ) {
       text += child.content;
     } else if (child.type === "softbreak" || child.type === "hardbreak") {
@@ -177,6 +184,7 @@ const md = new MarkdownIt({
 });
 
 md.use(taskLists, { enabled: false, label: false, labelAfter: false });
+md.use(markdownMathPlugin);
 
 // Stable, unique ids on headings so `#anchor` links can scroll within a note.
 md.core.ruler.push("quick-note-heading-ids", (state) => {
@@ -343,10 +351,14 @@ function sanitizeRenderedHtml(html: string): string {
  *
  * Supports headings, paragraphs, emphasis, strikethrough, lists, task lists
  * (read-only checkboxes), blockquotes, tables, fenced/indented code with
- * highlight.js, inline code, links, autolinks, images and horizontal rules.
+ * highlight.js, inline code, links, autolinks, images, horizontal rules and
+ * KaTeX math (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`).
  * Empty or whitespace-only input returns an empty string.
  */
 export function renderMarkdownToHtml(source: string): string {
   if (typeof source !== "string" || source.trim().length === 0) return "";
-  return sanitizeRenderedHtml(md.render(source));
+  const env = createMathRenderEnv(source);
+  const sanitized = sanitizeRenderedHtml(md.render(source, env));
+
+  return injectMathSlots(sanitized, env);
 }

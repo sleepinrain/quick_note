@@ -1025,6 +1025,113 @@
   background: var(--md-border);
 }
 
+/* --- Math (KaTeX) --------------------------------------------------------- */
+
+.md-math-block {
+  max-width: 100%;
+  margin: 0.9em 0;
+  padding: 0.35em 0.6em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  background: var(--md-surface-muted);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar, rgba(59, 80, 82, 0.34)) transparent;
+}
+
+.md-math-block .katex-display {
+  margin: 0.25em 0;
+}
+
+.md-math-inline .katex {
+  font-size: 1.04em;
+}
+
+.md-math-inline-display {
+  display: block;
+  max-width: 100%;
+  margin: 0.65em 0;
+  padding: 0.35em 0.6em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  background: var(--md-surface-muted);
+}
+
+.md-math-inline-display .katex-display {
+  margin: 0.2em 0;
+}
+
+.md-math-error {
+  color: var(--md-danger);
+  font-family: var(--md-mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-math-error-display {
+  display: block;
+  margin: 0.8em 0;
+  padding: 0.55em 0.7em;
+  overflow-x: auto;
+  border: 1px dashed var(--md-danger);
+  border-radius: 8px;
+  background: var(--md-surface-muted);
+}
+
+/* --- In-editor rendered math widgets ------------------------------------- */
+
+.md-math-widget {
+  cursor: pointer;
+  border-radius: 8px;
+  color: inherit;
+  transition:
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.md-math-widget-inline {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 1px 4px;
+  vertical-align: middle;
+}
+
+.md-math-widget-display-inline {
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 5px 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--md-surface-muted);
+}
+
+.md-math-widget-block {
+  display: block;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 11px 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid transparent;
+  background: var(--md-surface-muted);
+}
+
+.md-math-widget:hover {
+  background: var(--md-accent-soft);
+  box-shadow: 0 0 0 1px var(--md-accent-border);
+}
+
+.md-math-widget .katex-display {
+  margin: 0.2em 0;
+}
+
+.md-math-widget-inline .katex {
+  font-size: 1.04em;
+}
+
 /* ==========================================================================
    Responsive adjustments (split pane gets narrow around 1000–1180px)
    ========================================================================== */

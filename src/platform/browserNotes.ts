@@ -252,6 +252,28 @@ export async function updateNote(note: Note): Promise<void> {
   writeNotes(notes);
 }
 
+export async function updateNoteContent(
+  noteId: string,
+  title: string,
+  content: string,
+  updatedAt: string,
+): Promise<void> {
+  const notes = readNotes();
+  const index = notes.findIndex((candidate) => candidate.id === noteId);
+
+  if (index === -1) {
+    throw new Error("The note to update was not found");
+  }
+
+  notes[index] = {
+    ...notes[index],
+    title,
+    content,
+    updatedAt,
+  };
+  writeNotes(notes);
+}
+
 export async function deleteNote(noteId: string): Promise<void> {
   const notes = readNotes();
   const remaining = notes.filter((note) => note.id !== noteId);

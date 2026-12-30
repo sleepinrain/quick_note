@@ -49,6 +49,18 @@ export function openNotePreview(noteId: string): Promise<void> {
     : browser.openBrowserNotePreview(noteId);
 }
 
+export function openQuickNote(): Promise<void> {
+  return isTauriRuntime()
+    ? invoke<void>("open_quick_note")
+    : browser.openBrowserQuickNote();
+}
+
+export function hideQuickNote(): Promise<void> {
+  return isTauriRuntime()
+    ? invoke<void>("hide_quick_note")
+    : browser.hideBrowserQuickNote();
+}
+
 export function editNoteInMain(noteId: string): Promise<void> {
   return isTauriRuntime()
     ? invoke<void>("edit_note_in_main", { noteId })

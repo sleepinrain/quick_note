@@ -585,6 +585,82 @@ export function searchResult(searchWindow: Page, noteId: string): Locator {
   );
 }
 
+export async function expectQuickNoteSaved(
+  quickNote: Page,
+  timeout = 10_000,
+): Promise<void> {
+  await expect(quickNote.getByTestId("quick-note-save-status")).toHaveAttribute(
+    "data-state",
+    "saved",
+    { timeout },
+  );
+}
+
+/**
+ * Open a blank quick-note window from the empty Quick Search state using
+ * Enter (the default) or the "New note" row. Quick Search closes itself after
+ * handing over to the new popup, mirroring the desktop command.
+ */
+export async function openQuickNoteFromSearch(
+  main: Page,
+  method: "enter" | "click" = "enter",
+): Promise<Page> {
+  const searchWindow = await openQuickSearch(main);
+  const newNoteRow = searchWindow.getByTestId("quick-search-new-note");
+
+  await expect(newNoteRow).toBeVisible();
+  await expect(newNoteRow).toHaveAttribute("data-selected", "true");
+
+  const searchClosed = searchWindow.waitForEvent("close");
+  const nextPage = main.context().waitForEvent("page");
+  const action =
+    method === "enter"
+      ? searchWindow.keyboard.press("Enter")
+      : newNoteRow.click({ timeout: 5_000 });
+
+  const [quickNote] = await Promise.all([
+    nextPage,
+    action.catch(() => undefined),
+  ]);
+
+  await searchClosed;
+  await expect(quickNote.getByTestId("quick-note-window")).toBeVisible();
+  await expect(quickNote.getByTestId("quick-note-editor")).toBeVisible();
+
+  return quickNote;
+}
+
+/**
+ * Open Quick Search while a quick-note popup is still alive and trigger a new
+ * note. The existing quick-note window is reused (no extra page) and reset via
+ * the same `new-quick-note` event the desktop command emits.
+ */
+export async function openQuickNoteReusingWindow(
+  main: Page,
+  existingQuickNote: Page,
+): Promise<Page> {
+  const searchWindow = await openQuickSearch(main);
+  const newNoteRow = searchWindow.getByTestId("quick-search-new-note");
+
+  await expect(newNoteRow).toBeVisible();
+  await expect(newNoteRow).toHaveAttribute("data-selected", "true");
+
+  const pagesBefore = main.context().pages().length;
+  const searchClosed = searchWindow.waitForEvent("close");
+
+  await Promise.all([
+    searchClosed,
+    searchWindow.keyboard.press("Enter").catch(() => undefined),
+  ]);
+
+  // Search closes itself, leaving the main window and the reused quick note.
+  // A new quick-note popup would make the count one higher.
+  expect(main.context().pages()).toHaveLength(pagesBefore - 1);
+  await expect(existingQuickNote.getByTestId("quick-note-window")).toBeVisible();
+
+  return existingQuickNote;
+}
+
 /**
  * Open a note preview from Quick Search through the real UI: the search popup
  * is opened by the main window (so it may close itself) and its result is

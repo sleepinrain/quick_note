@@ -36,6 +36,7 @@ import type {
   MarkdownFormatAction,
   MarkdownFormatResult,
 } from "../markdown/formatMarkdown";
+import { mathWidgets } from "../markdown/mathWidgets";
 import "../markdown/markdown.css";
 
 export type MarkdownEditorProps = {
@@ -57,6 +58,8 @@ export type MarkdownEditorProps = {
   className?: string;
   /** Focus the editor on mount (used for freshly created notes). */
   autoFocus?: boolean;
+  /** Show the formatting toolbar above the source. Defaults to true. */
+  showToolbar?: boolean;
 };
 
 const DEFAULT_ARIA_LABEL = "Markdown editor";
@@ -517,6 +520,7 @@ export function MarkdownEditor({
   testId = DEFAULT_TEST_ID,
   className,
   autoFocus = false,
+  showToolbar = true,
 }: MarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -547,6 +551,7 @@ export function MarkdownEditor({
       highlightSelectionMatches(),
       markdown({ base: markdownLanguage }),
       syntaxHighlighting(markdownEditorHighlightStyle),
+      mathWidgets(),
       propsCompartment.of(buildPropsExtensions(settings)),
       keymap.of([
         {
@@ -691,40 +696,44 @@ export function MarkdownEditor({
       role="group"
       aria-label={ariaLabel}
     >
-      <div
-        className="md-toolbar"
-        role="toolbar"
-        aria-label="Markdown formatting"
-        aria-controls={domId}
-      >
-        {TOOLBAR_GROUPS.map((group) => (
-          <div
-            className="md-toolbar-group"
-            role="group"
-            aria-label={group.label}
-            key={group.label}
-          >
-            {group.items.map((item) => (
-              <button
-                key={item.action}
-                type="button"
-                className="md-toolbar-button"
-                data-testid={item.testId}
-                data-format-action={item.action}
-                aria-label={item.label}
-                title={
-                  item.shortcut ? `${item.label} (${item.shortcut})` : item.label
-                }
-                // Keep focus (and the selection) in the editor while clicking.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => handleToolbarAction(item.action)}
-              >
-                {item.glyph}
-              </button>
-            ))}
-          </div>
-        ))}
-      </div>
+      {showToolbar ? (
+        <div
+          className="md-toolbar"
+          role="toolbar"
+          aria-label="Markdown formatting"
+          aria-controls={domId}
+        >
+          {TOOLBAR_GROUPS.map((group) => (
+            <div
+              className="md-toolbar-group"
+              role="group"
+              aria-label={group.label}
+              key={group.label}
+            >
+              {group.items.map((item) => (
+                <button
+                  key={item.action}
+                  type="button"
+                  className="md-toolbar-button"
+                  data-testid={item.testId}
+                  data-format-action={item.action}
+                  aria-label={item.label}
+                  title={
+                    item.shortcut
+                      ? `${item.label} (${item.shortcut})`
+                      : item.label
+                  }
+                  // Keep focus (and the selection) in the editor while clicking.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => handleToolbarAction(item.action)}
+                >
+                  {item.glyph}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div className="markdown-editor-surface" ref={hostRef} />
     </div>
   );

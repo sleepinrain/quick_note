@@ -20,6 +20,7 @@ const SETTINGS_STORAGE_KEY = "quick-note.settings.v1";
 export const MAIN_WINDOW_NAME = "quick-note-main";
 export const QUICK_SEARCH_WINDOW_NAME = "quick-note-quick-search";
 export const NOTE_PREVIEW_WINDOW_NAME = "quick-note-preview";
+export const QUICK_NOTE_WINDOW_NAME = "quick-note-capture";
 
 const QUICK_SEARCH_WIDTH = 560;
 const QUICK_SEARCH_HEIGHT = 420;
@@ -27,6 +28,8 @@ const PREVIEW_WIDTH = 660;
 const PREVIEW_HEIGHT = 720;
 const MAIN_WIDTH = 1200;
 const MAIN_HEIGHT = 760;
+const QUICK_NOTE_WIDTH = 640;
+const QUICK_NOTE_HEIGHT = 480;
 
 let quickSearchPopup: Window | null = null;
 
@@ -194,6 +197,7 @@ function popupFeatures(
   width: number,
   height: number,
   position: WindowPosition,
+  resizable = false,
 ): string {
   return [
     "popup=yes",
@@ -201,7 +205,7 @@ function popupFeatures(
     `height=${height}`,
     `left=${position.x}`,
     `top=${position.y}`,
-    "resizable=no",
+    `resizable=${resizable ? "yes" : "no"}`,
     "scrollbars=no",
   ].join(",");
 }
@@ -269,6 +273,61 @@ export async function showBrowserQuickSearch(): Promise<void> {
 }
 
 export async function hideBrowserQuickSearch(): Promise<void> {
+  window.close();
+}
+
+export async function openBrowserQuickNote(): Promise<void> {
+  const position = centeredPosition(QUICK_NOTE_WIDTH, QUICK_NOTE_HEIGHT);
+  const features = popupFeatures(
+    QUICK_NOTE_WIDTH,
+    QUICK_NOTE_HEIGHT,
+    position,
+    true,
+  );
+
+  // A named popup is reused across quick-search popups (each search popup
+  // closes itself after opening this window). Opening an empty URL returns the
+  // existing window without navigating it; only a newly created blank popup
+  // gets pointed at the quick-note app route.
+  const popup = window.open("", QUICK_NOTE_WINDOW_NAME, features);
+
+  if (!popup) {
+    throw new Error(
+      "The browser blocked the popup window. Allow popups for this site and try again.",
+    );
+  }
+
+  let created = false;
+
+  try {
+    created = popup.location.href === "about:blank";
+  } catch {
+    created = false;
+  }
+
+  if (created) {
+    popup.location.href = appUrl({ window: "quick-note" });
+    popup.focus();
+
+    if (window.opener) {
+      window.setTimeout(() => window.close(), 0);
+    }
+    return;
+  }
+
+  popup.focus();
+
+  // An existing editor gets a fresh blank session through the same event the
+  // Tauri command emits. Send it while this popup is still alive, then leave a
+  // short window for BroadcastChannel delivery before closing Quick Search.
+  broadcastBrowserEvent("new-quick-note", null);
+
+  if (window.opener) {
+    window.setTimeout(() => window.close(), 150);
+  }
+}
+
+export async function hideBrowserQuickNote(): Promise<void> {
   window.close();
 }
 

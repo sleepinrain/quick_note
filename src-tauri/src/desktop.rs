@@ -13,6 +13,7 @@ use crate::state::AppState;
 pub const MAIN_WINDOW: &str = "main";
 pub const QUICK_SEARCH_WINDOW: &str = "quick-search";
 pub const NOTE_PREVIEW_WINDOW: &str = "note-preview";
+pub const QUICK_NOTE_WINDOW: &str = "quick-note";
 
 /// Payload shared by the `open-preview` and `edit-note` events.
 /// `#[serde(rename_all = "camelCase")]` makes the field `noteId` on the JS side.
@@ -339,6 +340,18 @@ pub fn hide_note_preview(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+/// Hides the quick note window. The window is reused, so it is hidden instead
+/// of closed; a missing window is treated as already hidden (for example at
+/// exit).
+pub fn hide_quick_note(app: &AppHandle) -> Result<(), String> {
+    match webview_window(app, QUICK_NOTE_WINDOW) {
+        Ok(window) => window
+            .hide()
+            .map_err(|error| format!("Failed to hide the quick note window: {error}")),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Hides quick search (saving its position), then shows the preview window for
 /// `note_id` and tells the frontend which note to display.
 pub fn open_note_preview(app: &AppHandle, note_id: &str) -> Result<(), String> {
@@ -363,6 +376,34 @@ pub fn open_note_preview(app: &AppHandle, note_id: &str) -> Result<(), String> {
         NoteEventPayload::new(note_id),
     )
     .map_err(|error| format!("Failed to send the note to the preview window: {error}"))?;
+
+    Ok(())
+}
+
+/// Hides quick search (saving its position), then shows and focuses the
+/// reusable quick note window and asks its frontend to start a blank draft.
+pub fn open_quick_note(app: &AppHandle) -> Result<(), String> {
+    // Resolve the quick note window before hiding quick search so that a
+    // missing window leaves the search bar exactly as it was.
+    let window = webview_window(app, QUICK_NOTE_WINDOW)?;
+
+    // Failing to save the position must not stop the quick note from opening.
+    if let Err(error) = hide_quick_search(app) {
+        eprintln!("{error}");
+    }
+
+    window
+        .show()
+        .map_err(|error| format!("Failed to show the quick note window: {error}"))?;
+    let _ = window.unminimize();
+    window
+        .set_focus()
+        .map_err(|error| format!("Failed to focus the quick note window: {error}"))?;
+
+    // Sent after the window is shown so the frontend resets to a blank draft
+    // for every new quick note.
+    app.emit_to(QUICK_NOTE_WINDOW, "new-quick-note", ())
+        .map_err(|error| format!("Failed to notify the quick note window: {error}"))?;
 
     Ok(())
 }
@@ -396,6 +437,9 @@ pub fn new_note_in_main(app: &AppHandle) -> Result<(), String> {
 /// * Main window: hide to tray or quit the entire app, based on settings.
 /// * Quick search / preview: intercept the close request and hide instead, so
 ///   the window can be reused. Quick search also saves its position.
+/// * Quick note: intercept the close request and ask the frontend to flush its
+///   draft first; the frontend hides the window only after the save succeeds.
+///   If the frontend cannot be reached, hide as a best-effort fallback.
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     match event {
         WindowEvent::Moved(position) => {
@@ -422,10 +466,11 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         }
                     }
                     CloseBehavior::Quit => {
-                        // Hidden quick-search / note-preview windows keep the
-                        // event loop alive on Windows, so closing the main
-                        // window alone would not terminate the process.
-                        // Exit the whole application explicitly instead.
+                        // Hidden quick-search / note-preview / quick note
+                        // windows keep the event loop alive on Windows, so
+                        // closing the main window alone would not terminate the
+                        // process. Exit the whole application explicitly
+                        // instead.
                         api.prevent_close();
                         persist_state(app);
                         app.exit(0);
@@ -447,6 +492,21 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                 api.prevent_close();
                 if let Err(error) = window.hide() {
                     eprintln!("Failed to hide the note preview window: {error}");
+                }
+            }
+            QUICK_NOTE_WINDOW => {
+                api.prevent_close();
+                if let Err(error) =
+                    window
+                        .app_handle()
+                        .emit_to(QUICK_NOTE_WINDOW, "quick-note-close-requested", ())
+                {
+                    eprintln!(
+                        "Failed to ask the quick note window to save before closing: {error}"
+                    );
+                    if let Err(hide_error) = window.hide() {
+                        eprintln!("Failed to hide the quick note window: {hide_error}");
+                    }
                 }
             }
             _ => {}

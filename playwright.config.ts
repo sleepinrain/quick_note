@@ -25,7 +25,9 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  // Four local workers keep the multi-window + KaTeX browser tests stable on
+  // machines that are also running the desktop app or other development tools.
+  workers: process.env.CI ? 1 : 4,
   timeout: 30_000,
   expect: {
     timeout: 7_000,

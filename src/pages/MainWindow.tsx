@@ -23,6 +23,7 @@ import {
 } from "../components/MarkdownWorkspace";
 import { NoteList } from "../components/NoteList";
 import { SettingsPanel } from "../components/SettingsPanel";
+import { buildNewNote } from "../data/newNote";
 import {
   deleteNote as deleteStoredNote,
   getNoteById,
@@ -56,19 +57,6 @@ type NoteFields = Pick<Note, "title" | "content" | "tags">;
 type Notice = { tone: "error" | "info"; text: string };
 type DatabaseStatus = "loading" | "ready" | "error";
 type SaveReason = "updated" | "tags";
-
-function buildNewNote(): Note {
-  const now = new Date().toISOString();
-
-  return {
-    id: crypto.randomUUID(),
-    title: deriveTitle(""),
-    content: "",
-    tags: [],
-    createdAt: now,
-    updatedAt: now,
-  };
-}
 
 function sortNotes(notes: Note[]): Note[] {
   return [...notes].sort(
@@ -639,8 +627,17 @@ export function MainWindow() {
     setNotice(null);
 
     try {
-      // Wait for any queued draft write so Quick Search sees the latest text.
-      await flushNote(selectedIdRef.current);
+      if (isDesktop) {
+        // Wait for any queued draft write so Quick Search sees the latest text.
+        await flushNote(selectedIdRef.current);
+        await showQuickSearch();
+        return;
+      }
+
+      // Browser preview opens a popup with window.open, which must stay inside
+      // the click gesture. localStorage writes are synchronous, so start a
+      // draft flush and open the window without awaiting it first.
+      void flushNote(selectedIdRef.current);
       await showQuickSearch();
     } catch (error) {
       console.error("Failed to open quick search", error);
@@ -1283,6 +1280,18 @@ export function MainWindow() {
 
   useAppEvent("new-note", () => {
     handleCreateNote();
+  });
+
+  // Notes created in the separate quick-note window are written by that
+  // window. Refresh the list, tag tree and counts when its saves arrive,
+  // without reacting to this window's own notes-changed broadcasts.
+  useAppEvent("notes-changed", (payload) => {
+    if (payload.source !== "quick-note") {
+      return;
+    }
+
+    invalidateQueries();
+    bumpRefresh();
   });
 
   const hasActiveFilters = searchValue.trim() !== "" || selectedTags.length > 0;

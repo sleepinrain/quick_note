@@ -2303,6 +2303,80 @@ button:disabled {
   color: var(--text-secondary);
 }
 
+.quick-search-new-note {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+  padding: 9px 10px;
+  border: 1px dashed var(--accent-border);
+  background: var(--surface);
+}
+
+.quick-search-new-note:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.quick-search-new-note.selected {
+  border-style: solid;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 0 var(--accent-fill);
+}
+
+.qs-new-note-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.quick-search-new-note.selected .qs-new-note-icon {
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.qs-new-note-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.qs-new-note-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.qs-new-note-hint {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-search-new-note.selected .qs-new-note-hint {
+  color: var(--text-secondary);
+}
+
+.qs-new-note-key {
+  flex: none;
+  padding: 1px 6px;
+  background: var(--surface);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 .quick-search-state {
   flex: 1;
   min-height: 0;
@@ -2394,6 +2468,225 @@ button:disabled {
 }
 
 .quick-search-keys kbd {
+  min-width: 17px;
+  padding: 0 4px;
+  background: var(--surface);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+/* ==========================================================================
+   Quick Note capture window (frameless, 640 x 480)
+   ========================================================================== */
+
+.quick-note-shell {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background:
+    linear-gradient(180deg, var(--accent-soft) 0%, transparent 86px),
+    radial-gradient(480px 220px at 100% 0%, var(--bg-glow-2), transparent 72%),
+    var(--bg);
+  box-shadow: inset 0 3px 0 0 var(--accent-fill);
+}
+
+.quick-note-toolbar {
+  flex: none;
+  min-height: 46px;
+  padding: 9px 12px 8px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.quick-note-toolbar [data-tauri-drag-region],
+.quick-note-brand {
+  cursor: grab;
+}
+
+.quick-note-brand {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-note-brand-text {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.quick-note-brand-text strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.quick-note-brand-text span {
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.quick-note-actions {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: default;
+}
+
+.quick-note-save {
+  min-width: 66px;
+  justify-content: flex-end;
+  font-size: 10px;
+}
+
+.quick-note-save.idle {
+  color: var(--muted);
+}
+
+.quick-note-save.saved {
+  color: var(--success);
+}
+
+.quick-note-save.saving {
+  color: var(--accent);
+}
+
+.quick-note-save.error {
+  color: var(--danger);
+}
+
+.quick-note-open-main {
+  min-height: 30px;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 9px;
+  font-size: 11.5px;
+}
+
+.quick-note-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+
+.quick-note-close:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.quick-note-body {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 14px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.quick-note-error {
+  flex: none;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 11px;
+  font-size: 11.5px;
+}
+
+.quick-note-error .alert-text {
+  font-size: 11.5px;
+}
+
+.quick-note-error .secondary-button {
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+.quick-note-editor-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  transition: opacity 0.12s ease;
+}
+
+.quick-note-editor-wrap.is-resetting {
+  opacity: 0.68;
+}
+
+.quick-note-editor-wrap > .markdown-editor {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 14px;
+}
+
+.quick-note-editor-wrap .markdown-editor .cm-editor {
+  font-size: 15px;
+  line-height: 1.72;
+}
+
+.quick-note-editor-wrap .markdown-editor .cm-content {
+  padding: 22px 24px 44px;
+}
+
+.quick-note-footer {
+  flex: none;
+  padding: 7px 16px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.quick-note-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.quick-note-keys {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.quick-note-keys > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.quick-note-keys kbd {
   min-width: 17px;
   padding: 0 4px;
   background: var(--surface);
@@ -3265,6 +3558,39 @@ button:disabled {
   .quick-search-shell {
     padding: 8px 10px 8px;
     gap: 7px;
+  }
+
+  .quick-note-toolbar {
+    padding: 8px 9px 7px 11px;
+    gap: 6px;
+  }
+
+  .quick-note-brand-text span {
+    display: none;
+  }
+
+  .quick-note-actions {
+    gap: 4px;
+  }
+
+  .quick-note-save {
+    min-width: 0;
+  }
+
+  .quick-note-open-main {
+    padding: 5px 8px;
+  }
+
+  .quick-note-body {
+    padding: 2px 9px 4px;
+  }
+
+  .quick-note-editor-wrap .markdown-editor .cm-content {
+    padding: 18px 16px 34px;
+  }
+
+  .quick-note-footer {
+    padding: 6px 11px 9px;
   }
 
   .preview-toolbar {

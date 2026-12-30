@@ -1,6 +1,7 @@
 import type { ParsedQuery } from "../search/parseQuery";
 import type { Note } from "../types/note";
 import type { TagUsage } from "../tags/tagTree";
+import { deriveTitle } from "../markdown/deriveTitle";
 import { normalizeNote } from "../markdown/noteModel";
 import { isTauriRuntime } from "../platform/runtime";
 import * as browserNotes from "../platform/browserNotes";
@@ -52,6 +53,23 @@ export function updateNote(note: Note): Promise<void> {
   return isTauriRuntime()
     ? sqliteNotes.updateNote(normalized)
     : browserNotes.updateNote(normalized);
+}
+
+/**
+ * Persists a content-only edit (used by the quick-capture window). Tags and
+ * creation time stay untouched, so tagging or editing metadata elsewhere is
+ * never overwritten by an autosave from another window.
+ */
+export function updateNoteContent(
+  noteId: string,
+  content: string,
+  updatedAt: string,
+): Promise<void> {
+  const title = deriveTitle(content);
+
+  return isTauriRuntime()
+    ? sqliteNotes.updateNoteContent(noteId, title, content, updatedAt)
+    : browserNotes.updateNoteContent(noteId, title, content, updatedAt);
 }
 
 export function deleteNote(noteId: string): Promise<void> {

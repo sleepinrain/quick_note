@@ -252,6 +252,104 @@ describe("renderMarkdownToHtml", () => {
     });
   });
 
+  describe("math (KaTeX)", () => {
+    it("renders inline $...$ and \\(...\\) formulas with KaTeX", () => {
+      const html = renderMarkdownToHtml(
+        "Euler: $e^{i\\pi}+1=0$ and \\(a^2+b^2=c^2\\).",
+      );
+
+      expect(html).toContain('class="md-math-inline"');
+      expect(html.match(/class="katex"/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+      expect(html).not.toContain("\uE000QNMATH");
+      expect(html).not.toContain('class="md-math-error');
+    });
+
+    it("renders standalone $$...$$ and \\[...\\] formulas as display blocks", () => {
+      const dollar = renderMarkdownToHtml(
+        "# Formula\n\n$$\na^2+b^2=c^2\n$$",
+      );
+      const bracket = renderMarkdownToHtml(
+        "Before\n\n\\[\n\\frac{1}{2}\n\\]\n\nAfter",
+      );
+
+      expect(dollar).toContain('class="md-math-block"');
+      expect(dollar).toContain('class="katex-display"');
+      expect(dollar).not.toContain("<pre");
+      expect(bracket).toContain('class="md-math-block"');
+      expect(bracket).toContain('class="katex-display"');
+      expect(bracket).toContain("<p>Before</p>");
+      expect(bracket).toContain("<p>After</p>");
+    });
+
+    it("keeps single-dollar currency and escaped dollars as plain text", () => {
+      const currency = renderMarkdownToHtml("It costs $5 and $10 today.");
+      const range = renderMarkdownToHtml("A range from $5-$10 stays text.");
+      const escaped = renderMarkdownToHtml("Price is \\$5, not math.");
+
+      expect(currency).not.toContain("katex");
+      expect(currency).toContain("$5 and $10");
+      expect(range).not.toContain("katex");
+      expect(range).toContain("$5-$10");
+      expect(escaped).not.toContain("katex");
+      expect(escaped).toContain("$5");
+    });
+
+    it("does not parse math inside inline code or fenced code blocks", () => {
+      const inline = renderMarkdownToHtml("`$x$` and ``\\(y\\)``");
+      const fenced = renderMarkdownToHtml("```\n$z$\n$$\na\n$$\n```");
+
+      expect(inline).not.toContain("katex");
+      expect(inline).toContain("$x$");
+      expect(inline).toContain("\\(y\\)");
+      expect(fenced).not.toContain("katex");
+      expect(fenced).toContain("$z$");
+    });
+
+    it("supports common KaTeX structures such as fractions, matrices and aligned blocks", () => {
+      const html = renderMarkdownToHtml(
+        "$$\n\\begin{aligned}\n\\frac{1}{2} + \\sqrt{x} &= y \\\\\n\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}\n\\end{aligned}\n$$",
+      );
+
+      expect(html).toContain('class="katex-display"');
+      expect(html).toContain("katex-html");
+      expect(html).not.toContain('class="md-math-error');
+    });
+
+    it("shows invalid TeX as escaped error text instead of throwing", () => {
+      const html = renderMarkdownToHtml("$\\notarealcommand{x}$");
+
+      expect(html).toContain("md-math-error");
+      expect(html).toContain("\\notarealcommand{x}");
+      expect(html).not.toMatch(/<script\b/i);
+    });
+
+    it("keeps KaTeX trust disabled for link and style commands", () => {
+      const link = renderMarkdownToHtml(
+        "$\\href{javascript:alert(1)}{click}$",
+      );
+      const style = renderMarkdownToHtml(
+        "$\\htmlStyle{color:red}{text}$",
+      );
+      const raw = renderMarkdownToHtml(
+        "$\\htmlData{foo=bar}{x}$ <img src=x onerror=alert(1)>",
+      );
+      const textPayload = renderMarkdownToHtml(
+        "$\\text{<img src=x onerror=alert(1)>}$",
+      );
+
+      for (const html of [link, style, raw, textPayload]) {
+        expect(html).not.toMatch(/<script\b/i);
+        expect(html).not.toMatch(/<[^>]*\bon[a-z]+\s*=/i);
+        expect(html).not.toContain("href=\"javascript:");
+      }
+
+      expect(link).not.toMatch(/<a\b/i);
+      expect(style).not.toMatch(/style\s*=\s*["'][^"']*color\s*:\s*red/i);
+      expect(raw).not.toContain("<img");
+      expect(textPayload).not.toContain("<img");
+    });
+  });
+
   describe("sanitization", () => {
     it("escapes raw HTML script tags instead of executing them", () => {
       const html = renderMarkdownToHtml(

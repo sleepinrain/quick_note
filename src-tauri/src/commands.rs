@@ -96,6 +96,18 @@ pub fn hide_note_preview(app: AppHandle) -> Result<(), String> {
     desktop::hide_note_preview(&app)
 }
 
+/// Hides quick search and opens the reusable quick note window with a blank draft.
+#[tauri::command]
+pub fn open_quick_note(app: AppHandle) -> Result<(), String> {
+    desktop::open_quick_note(&app)
+}
+
+/// Hides the reusable quick note window.
+#[tauri::command]
+pub fn hide_quick_note(app: AppHandle) -> Result<(), String> {
+    desktop::hide_quick_note(&app)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

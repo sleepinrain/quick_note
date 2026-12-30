@@ -1,6 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-export type WindowKind = "main" | "quick-search" | "note-preview";
+export type WindowKind =
+  | "main"
+  | "quick-search"
+  | "note-preview"
+  | "quick-note";
 
 export function isTauriRuntime(): boolean {
   return (
@@ -13,7 +17,11 @@ export function getWindowKind(): WindowKind {
   if (isTauriRuntime()) {
     const label = getCurrentWindow().label;
 
-    if (label === "quick-search" || label === "note-preview") {
+    if (
+      label === "quick-search" ||
+      label === "note-preview" ||
+      label === "quick-note"
+    ) {
       return label;
     }
 
@@ -28,7 +36,11 @@ export function getWindowKind(): WindowKind {
     "window",
   );
 
-  if (requestedWindow === "quick-search" || requestedWindow === "note-preview") {
+  if (
+    requestedWindow === "quick-search" ||
+    requestedWindow === "note-preview" ||
+    requestedWindow === "quick-note"
+  ) {
     return requestedWindow;
   }
 

@@ -24,16 +24,28 @@ test.describe("quick search window (v0.2)", () => {
     await expectResultIds(searchWindow, STANDARD_NOTE_IDS);
 
     const input = searchWindow.getByTestId("quick-search-input");
+    const newNoteRow = searchWindow.getByTestId("quick-search-new-note");
 
     await expect(input).toBeFocused();
     await expect(input).toHaveValue("");
     await expect(searchWindow.getByTestId("quick-search-clear")).toHaveCount(0);
+    await expect(newNoteRow).toBeVisible();
+    await expect(newNoteRow).toContainText("New note");
+    await expect(newNoteRow).toHaveAttribute("data-selected", "true");
+    await expect(newNoteRow).toHaveAttribute("aria-selected", "true");
+    await expect(input).toHaveAttribute(
+      "aria-activedescendant",
+      "quick-search-new-note",
+    );
+    await expect(
+      searchWindow.getByTestId("quick-search-enter-hint"),
+    ).toContainText("New note");
 
     const first = searchWindow.getByTestId("quick-search-result").first();
 
     await expect(first).toHaveAttribute("data-note-id", "note-plan");
-    await expect(first).toHaveAttribute("data-selected", "true");
-    await expect(first).toHaveAttribute("aria-selected", "true");
+    await expect(first).toHaveAttribute("data-selected", "false");
+    await expect(first).toHaveAttribute("aria-selected", "false");
     await expect(first.locator(".qs-result-title")).toHaveText("Project plan");
     await expect(first.locator(".qs-result-tags .tag-chip")).toHaveText([
       "#work",
@@ -164,14 +176,18 @@ test.describe("quick search window (v0.2)", () => {
     await expect(
       searchWindow.getByTestId("quick-search-no-results"),
     ).toHaveCount(0);
+    await expect(
+      searchWindow.getByTestId("quick-search-new-note"),
+    ).toHaveAttribute("data-selected", "true");
   });
 
-  test("moves the highlight with the arrow keys (wrapping) and Enter opens the rendered preview", async ({
+  test("highlights New note on an empty query, moves with arrow keys (wrapping), and Enter opens a rendered preview", async ({
     page,
   }) => {
     await openSeededApp(page);
     const searchWindow = await openQuickSearch(page);
     const input = searchWindow.getByTestId("quick-search-input");
+    const newNoteRow = searchWindow.getByTestId("quick-search-new-note");
 
     await expectResultIds(searchWindow, STANDARD_NOTE_IDS);
 
@@ -180,7 +196,17 @@ test.describe("quick search window (v0.2)", () => {
     );
 
     await expect(input).toBeFocused();
+    await expect(newNoteRow).toHaveAttribute("data-selected", "true");
+    await expect(input).toHaveAttribute(
+      "aria-activedescendant",
+      "quick-search-new-note",
+    );
+    await expect(selected).toHaveCount(0);
+
+    // The create row is the first option; ArrowDown enters the recent list.
+    await searchWindow.keyboard.press("ArrowDown");
     await expect(selected).toHaveAttribute("data-note-id", "note-plan");
+    await expect(newNoteRow).toHaveAttribute("data-selected", "false");
     await expect(input).toHaveAttribute(
       "aria-activedescendant",
       "quick-search-option-note-plan",
@@ -188,25 +214,27 @@ test.describe("quick search window (v0.2)", () => {
 
     await searchWindow.keyboard.press("ArrowDown");
     await expect(selected).toHaveAttribute("data-note-id", "note-shopping");
-    await expect(input).toHaveAttribute(
-      "aria-activedescendant",
-      "quick-search-option-note-shopping",
-    );
-
-    await searchWindow.keyboard.press("ArrowDown");
-    await expect(selected).toHaveAttribute("data-note-id", "note-reading");
-
-    await searchWindow.keyboard.press("ArrowUp");
-    await expect(selected).toHaveAttribute("data-note-id", "note-shopping");
 
     await searchWindow.keyboard.press("ArrowUp");
     await expect(selected).toHaveAttribute("data-note-id", "note-plan");
 
-    // ArrowUp from the first result wraps around to the last one.
+    await searchWindow.keyboard.press("ArrowUp");
+    await expect(newNoteRow).toHaveAttribute("data-selected", "true");
+    await expect(selected).toHaveCount(0);
+    await expect(
+      searchWindow.getByTestId("quick-search-enter-hint"),
+    ).toContainText("New note");
+
+    // ArrowUp from the first option wraps around to the last recent note.
     await searchWindow.keyboard.press("ArrowUp");
     await expect(selected).toHaveAttribute("data-note-id", "note-workout");
 
-    // ArrowDown from the last result wraps back to the first one.
+    // ArrowDown from the last note wraps back to the create row.
+    await searchWindow.keyboard.press("ArrowDown");
+    await expect(newNoteRow).toHaveAttribute("data-selected", "true");
+    await expect(selected).toHaveCount(0);
+
+    // Continuing down enters the recent notes again.
     await searchWindow.keyboard.press("ArrowDown");
     await expect(selected).toHaveAttribute("data-note-id", "note-plan");
 
@@ -314,21 +342,17 @@ test.describe("quick search window (v0.2)", () => {
     ).toBeVisible();
   });
 
-  test("shows the empty state when there are no notes at all", async ({
+  test("offers New note when there are no notes at all", async ({
     page,
   }) => {
     await openApp(page);
     const searchWindow = await openQuickSearch(page);
     const input = searchWindow.getByTestId("quick-search-input");
+    const newNoteRow = searchWindow.getByTestId("quick-search-new-note");
 
-    await expect(searchWindow.getByTestId("quick-search-empty")).toBeVisible();
-    await expect(searchWindow.getByTestId("quick-search-empty")).toContainText(
-      "No notes yet",
-    );
+    await expect(newNoteRow).toBeVisible();
+    await expect(newNoteRow).toHaveAttribute("data-selected", "true");
     await expect(searchWindow.getByTestId("quick-search-result")).toHaveCount(0);
-    await expect(
-      searchWindow.getByTestId("quick-search-results"),
-    ).toHaveCount(0);
 
     await input.fill("anything");
     await expect(
@@ -338,6 +362,11 @@ test.describe("quick search window (v0.2)", () => {
       searchWindow.getByTestId("quick-search-no-results"),
     ).toContainText("No results found");
     await expect(input).toBeFocused();
+    await expect(newNoteRow).toHaveCount(0);
+
+    await searchWindow.getByTestId("quick-search-clear").click();
+    await expect(newNoteRow).toBeVisible();
+    await expect(newNoteRow).toHaveAttribute("data-selected", "true");
 
     await pressAndWaitForClose(searchWindow, "Escape");
   });

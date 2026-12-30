@@ -148,6 +148,33 @@ export async function updateNote(note: Note): Promise<void> {
   await replaceNoteTags(note.id, note.tags);
 }
 
+/**
+ * Updates only the Markdown content, its derived title cache and the modified
+ * timestamp. Quick capture never claims ownership of tags, so a save from that
+ * window must not replace `note_tags` or touch `created_at`.
+ */
+export async function updateNoteContent(
+  noteId: string,
+  title: string,
+  content: string,
+  updatedAt: string,
+): Promise<void> {
+  const db = await getDatabase();
+
+  const result = await db.execute(
+    `
+    UPDATE notes
+    SET title = $1, content = $2, updated_at = $3
+    WHERE id = $4
+    `,
+    [title, content, updatedAt, noteId],
+  );
+
+  if (result.rowsAffected === 0) {
+    throw new Error("The note to update was not found");
+  }
+}
+
 export async function deleteNote(noteId: string): Promise<void> {
   const db = await getDatabase();
 
