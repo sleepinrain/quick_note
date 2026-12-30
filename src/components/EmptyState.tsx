@@ -4,13 +4,19 @@ import { AlertIcon, NoteIcon, PlusIcon, SearchIcon } from "./icons";
 type EmptyStateProps =
   | { mode: "loading" }
   | { mode: "no-notes"; onCreateNote: () => void; tip?: string | null }
-  | { mode: "no-results"; query: string; onClearSearch: () => void }
+  | {
+      mode: "no-results";
+      query: string;
+      tags?: string[];
+      onClearSearch: () => void;
+    }
   | { mode: "no-selection"; onCreateNote: () => void }
   | { mode: "error"; onRetry: () => void };
 
 /**
- * Right-hand workspace placeholder. Each mode explains what happened and
- * offers the single most useful next action instead of leaving a blank panel.
+ * Right-hand workspace placeholder used when there is no note to edit. Each
+ * mode explains what happened and offers the single most useful next action
+ * instead of leaving a blank panel.
  */
 export function EmptyState(props: EmptyStateProps) {
   switch (props.mode) {
@@ -38,7 +44,10 @@ export function EmptyState(props: EmptyStateProps) {
           data-testid="empty-state"
           data-empty-mode="error"
         >
-          <div className="empty-medallion empty-medallion-error" aria-hidden="true">
+          <div
+            className="empty-medallion empty-medallion-error"
+            aria-hidden="true"
+          >
             <AlertIcon size={34} />
           </div>
           <p className="eyebrow">Storage issue</p>
@@ -60,7 +69,10 @@ export function EmptyState(props: EmptyStateProps) {
         </section>
       );
 
-    case "no-results":
+    case "no-results": {
+      const query = props.query.trim();
+      const tags = props.tags ?? [];
+
       return (
         <section
           className="empty-state"
@@ -71,23 +83,40 @@ export function EmptyState(props: EmptyStateProps) {
             <SearchIcon size={32} />
           </div>
           <p className="eyebrow">No matches</p>
-          <h2>Nothing matches that search.</h2>
+          <h2>Nothing matches those filters.</h2>
           <p className="empty-description">
-            No notes match &ldquo;{props.query.trim()}&rdquo;. Try another word,
-            or search for a #tag.
+            {query
+              ? `No notes match “${query}”${
+                  tags.length > 0 ? " with the selected tags" : ""
+                }.`
+              : "No notes carry all of the selected tags."}{" "}
+            Try another word, remove a tag filter, or search for a #tag.
           </p>
+          {tags.length > 0 || query ? (
+            <div className="empty-query" aria-label="Active filters">
+              {query ? (
+                <span className="empty-query-chip">Search: {query}</span>
+              ) : null}
+              {tags.map((tag) => (
+                <span key={tag} className="tag-chip">
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          ) : null}
           <div className="empty-actions">
             <button
               type="button"
-              className="secondary-button"
+              className="primary-button"
               onClick={props.onClearSearch}
               data-testid="clear-search-empty"
             >
-              Clear search
+              Clear search &amp; filters
             </button>
           </div>
         </section>
       );
+    }
 
     case "no-selection":
       return (
@@ -109,6 +138,7 @@ export function EmptyState(props: EmptyStateProps) {
               type="button"
               className="primary-button"
               onClick={props.onCreateNote}
+              data-testid="empty-create-note"
             >
               <PlusIcon size={16} />
               Create a note
@@ -125,13 +155,17 @@ export function EmptyState(props: EmptyStateProps) {
           data-testid="empty-state"
           data-empty-mode="no-notes"
         >
-          <div className="empty-medallion empty-medallion-brand" aria-hidden="true">
+          <div
+            className="empty-medallion empty-medallion-brand"
+            aria-hidden="true"
+          >
             <BrandMark size={58} />
           </div>
           <p className="eyebrow">A clean page</p>
           <h2>Start with a quick note.</h2>
           <p className="empty-description">
-            Capture a thought, add a few tags, and find it again in seconds.
+            Write Markdown, add a few tags, and find it again in seconds. The
+            first line of your note becomes its title.
           </p>
           <div className="empty-actions">
             <button

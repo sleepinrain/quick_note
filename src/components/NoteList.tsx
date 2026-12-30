@@ -1,6 +1,11 @@
+import { deriveTitle } from "../markdown/deriveTitle";
 import type { Note } from "../types/note";
-import { buildExcerpt } from "../utils/excerpt";
 import { formatUpdatedAt } from "../utils/formatDate";
+import { SearchIcon } from "./icons";
+import { buildNoteExcerpt } from "./noteExcerpt";
+
+const MAX_VISIBLE_TAGS = 3;
+const EXCERPT_LENGTH = 130;
 
 type NoteListProps = {
   notes: Note[];
@@ -10,8 +15,11 @@ type NoteListProps = {
   emptyMessage: string;
 };
 
-const MAX_VISIBLE_TAGS = 3;
-
+/**
+ * Middle column list. Every note is summarised from its Markdown source:
+ * the title comes from the first non-empty line and the excerpt is built from
+ * the plain-text conversion, so raw Markdown syntax never leaks into the list.
+ */
 export function NoteList({
   notes,
   selectedNoteId,
@@ -20,30 +28,38 @@ export function NoteList({
   emptyMessage,
 }: NoteListProps) {
   return (
-    <aside className="note-list" aria-label="Notes" data-testid="note-list">
-      <div className="note-list-header">
-        <span className="panel-label">Notes</span>
-        <span
-          className="count-pill"
-          aria-label={`${notes.length} ${notes.length === 1 ? "note" : "notes"}`}
-        >
-          {notes.length}
-        </span>
-      </div>
-
+    <div
+      className="note-list"
+      role="region"
+      aria-label="Notes"
+      data-testid="note-list"
+    >
       <div className="note-list-items">
         {loading ? (
-          <p className="list-empty" data-testid="note-list-empty">
+          <p
+            className="note-list-empty"
+            role="status"
+            data-testid="note-list-empty"
+          >
+            <span className="spinner spinner-small" aria-hidden="true" />
             Loading notes…
           </p>
         ) : notes.length === 0 ? (
-          <p className="list-empty" data-testid="note-list-empty">
-            {emptyMessage}
-          </p>
+          <div
+            className="note-list-empty"
+            role="status"
+            data-testid="note-list-empty"
+          >
+            <span className="note-list-empty-icon" aria-hidden="true">
+              <SearchIcon size={18} />
+            </span>
+            <span>{emptyMessage}</span>
+          </div>
         ) : (
           notes.map((note) => {
             const isActive = note.id === selectedNoteId;
-            const title = note.title.trim() || "Untitled note";
+            const title = deriveTitle(note.content);
+            const excerpt = buildNoteExcerpt(note.content, "", EXCERPT_LENGTH);
             const hiddenTags = note.tags.length - MAX_VISIBLE_TAGS;
 
             return (
@@ -51,37 +67,36 @@ export function NoteList({
                 type="button"
                 key={note.id}
                 className={
-                  isActive ? "note-list-item active" : "note-list-item"
+                  isActive ? "note-list-item is-active" : "note-list-item"
                 }
                 aria-current={isActive ? "true" : undefined}
                 data-testid="note-list-item"
                 data-note-id={note.id}
-                onClick={() => onSelectNote(note.id)}
-                onMouseDown={(event) => {
-                  if (event.button !== 0) {
-                    return;
-                  }
-
-                  // Clicking a note while its neighbour is being edited blurs
-                  // the editor first. That blur-save refreshes and re-sorts the
-                  // list, which can move the item out from under the pointer
-                  // before `click` fires. Select on the next tick — after the
-                  // blur-save has captured the note being edited — so switching
-                  // notes never depends on the list staying still.
-                  window.setTimeout(() => {
-                    onSelectNote(note.id);
-                  }, 0);
-                }}
+                data-active={isActive ? "true" : "false"}
                 title={title}
+                onMouseDown={(event) => {
+                  if (event.button === 0) {
+                    // Select on mouse-down: the editor's blur-save may re-sort
+                    // the list before `click` would fire, so waiting for click
+                    // could drop the selection. The parent flushes the draft
+                    // synchronously before switching.
+                    onSelectNote(note.id);
+                  }
+                }}
+                onClick={(event) => {
+                  // Keyboard activation (Enter/Space) produces a click with
+                  // detail 0; pointer clicks were already handled on mousedown.
+                  if (event.detail === 0) {
+                    onSelectNote(note.id);
+                  }
+                }}
               >
                 <span className="note-item-title">{title}</span>
-                <span className="note-item-excerpt">
-                  {buildExcerpt(note.content, "", 110)}
-                </span>
+                <span className="note-item-excerpt">{excerpt}</span>
                 <span className="note-item-meta">
-                  <span className="note-item-time">
+                  <time className="note-item-time" dateTime={note.updatedAt}>
                     {formatUpdatedAt(note.updatedAt)}
-                  </span>
+                  </time>
                   {note.tags.length > 0 ? (
                     <span className="note-item-tags">
                       {note.tags.slice(0, MAX_VISIBLE_TAGS).map((tag) => (
@@ -105,6 +120,6 @@ export function NoteList({
           })
         )}
       </div>
-    </aside>
+    </div>
   );
 }

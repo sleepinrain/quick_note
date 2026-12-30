@@ -11,9 +11,11 @@ import {
 import { getNoteById } from "../data/notes";
 import { editNoteInMain, hideNotePreview } from "../desktop/commands";
 import { useAppEvent } from "../desktop/events";
+import { deriveTitle } from "../markdown/deriveTitle";
 import { getInitialNoteId } from "../platform/runtime";
 import type { Note } from "../types/note";
 import { formatDateTime, formatUpdatedAt } from "../utils/formatDate";
+import { MarkdownPreview } from "../components/MarkdownPreview";
 
 type PreviewStatus = "empty" | "loading" | "ready" | "missing" | "error";
 
@@ -140,6 +142,7 @@ export function NotePreviewWindow() {
   }
 
   const canEdit = Boolean(noteId) && status === "ready";
+  const displayTitle = note ? deriveTitle(note.content) : "";
 
   return (
     <main className="note-preview-shell" data-testid="note-preview-window">
@@ -281,8 +284,8 @@ export function NotePreviewWindow() {
           <article className="preview-card" data-testid="preview-card">
             <header className="preview-header">
               <p className="eyebrow">Note</p>
-              <h1 className="preview-title">
-                {note.title.trim() || "Untitled note"}
+              <h1 className="preview-title" data-testid="preview-title">
+                {displayTitle}
               </h1>
               <div className="preview-meta" data-testid="preview-updated">
                 <span className="preview-meta-item">
@@ -309,15 +312,13 @@ export function NotePreviewWindow() {
               </div>
             </header>
 
-            <div
-              className={`preview-content${
-                note.content.trim() ? "" : " is-empty"
-              }`}
-              data-testid="preview-content"
-            >
-              {note.content.trim()
-                ? note.content
-                : "This note has no content yet."}
+            <div className="preview-content-wrap">
+              <MarkdownPreview
+                source={note.content}
+                testId="preview-content"
+                ariaLabel="Note content preview"
+                hideLeadingTitle
+              />
             </div>
 
             <footer className="preview-footnote">

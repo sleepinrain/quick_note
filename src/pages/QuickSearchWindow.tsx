@@ -5,11 +5,12 @@ import { AlertIcon, CloseIcon, SearchIcon } from "../components/icons";
 import { searchNotes } from "../data/notes";
 import { hideQuickSearch, openNotePreview } from "../desktop/commands";
 import { useAppEvent } from "../desktop/events";
+import { deriveTitle } from "../markdown/deriveTitle";
 import { parseQuery } from "../search/parseQuery";
 import { formatShortcut } from "../settings/shortcut";
 import type { Note } from "../types/note";
-import { buildExcerpt } from "../utils/excerpt";
 import { formatUpdatedAt } from "../utils/formatDate";
+import { buildNoteExcerpt } from "../components/noteExcerpt";
 
 const DEBOUNCE_MS = 100;
 
@@ -391,7 +392,7 @@ export function QuickSearchWindow() {
         >
           {results.map((note) => {
             const isSelected = note.id === selectedNoteId;
-            const title = note.title.trim() || "Untitled note";
+            const title = deriveTitle(note.content);
 
             return (
               <button
@@ -399,11 +400,13 @@ export function QuickSearchWindow() {
                 role="option"
                 id={`quick-search-option-${note.id}`}
                 key={note.id}
-                className={
-                  isSelected
-                    ? "quick-search-result selected"
-                    : "quick-search-result"
-                }
+                className={[
+                  "quick-search-result",
+                  isSelected ? "selected" : "",
+                  note.tags.length > 0 ? "has-tags" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
                 aria-selected={isSelected}
                 tabIndex={-1}
                 data-testid="quick-search-result"
@@ -435,7 +438,7 @@ export function QuickSearchWindow() {
                   </span>
                 ) : null}
                 <span className="qs-result-excerpt">
-                  {buildExcerpt(note.content, trimmedQuery)}
+                  {buildNoteExcerpt(note.content, trimmedQuery)}
                 </span>
               </button>
             );

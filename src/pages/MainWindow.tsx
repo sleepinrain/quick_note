@@ -4,50 +4,65 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { toErrorMessage, useAppSettings } from "../components/AppSettingsProvider";
-import { BrandMark } from "../components/BrandMark";
+import { AppSidebar } from "../components/AppSidebar";
 import { EmptyState } from "../components/EmptyState";
 import {
   AlertIcon,
-  BoltIcon,
   CloseIcon,
   InfoIcon,
-  PlusIcon,
   SearchIcon,
-  SlidersIcon,
 } from "../components/icons";
-import { NoteEditor, type EditorSaveState } from "../components/NoteEditor";
+import { SidebarIcon } from "../components/LayoutIcons";
+import {
+  MarkdownWorkspace,
+  type EditorSaveState,
+  type EditorViewMode,
+} from "../components/MarkdownWorkspace";
 import { NoteList } from "../components/NoteList";
 import { SettingsPanel } from "../components/SettingsPanel";
 import {
   deleteNote as deleteStoredNote,
   getNoteById,
   insertNote,
+  listNotes,
+  listTagUsages,
   searchNotes,
   updateNote as updateStoredNote,
 } from "../data/notes";
 import { showQuickSearch } from "../desktop/commands";
 import { notifyNotesChanged, useAppEvent } from "../desktop/events";
+import { deriveTitle } from "../markdown/deriveTitle";
 import {
   clearInitialNoteId,
   getInitialNoteId,
 } from "../platform/runtime";
 import { parseQuery } from "../search/parseQuery";
 import { formatShortcut } from "../settings/shortcut";
+import { normalizeTagList } from "../tags/normalizeTags";
+import {
+  listTagNamesByFrequency,
+  type TagUsage,
+} from "../tags/tagTree";
 import { getAppInfo, type AppInfo } from "../tauri/appInfo";
 import type { Note } from "../types/note";
+
+/** Quiet period before an edit is written; blur and note switches flush sooner. */
+const AUTOSAVE_DEBOUNCE_MS = 600;
 
 type NoteFields = Pick<Note, "title" | "content" | "tags">;
 type Notice = { tone: "error" | "info"; text: string };
 type DatabaseStatus = "loading" | "ready" | "error";
+type SaveReason = "updated" | "tags";
 
 function buildNewNote(): Note {
   const now = new Date().toISOString();
 
   return {
     id: crypto.randomUUID(),
-    title: "",
+    title: deriveTitle(""),
     content: "",
     tags: [],
     createdAt: now,
@@ -87,13 +102,28 @@ function reportEventError(error: unknown) {
   console.error("Failed to notify other windows", error);
 }
 
+/**
+ * Main window of Quick Note v0.2 — a Joplin-style three-column layout:
+ *
+ *   AppSidebar (All notes / tag tree / Settings) │ NoteList + search │ workspace
+ *
+ * The workspace edits Markdown only; the title is always derived from the
+ * first line (`deriveTitle`) and never edited directly. Edits are applied
+ * optimistically, saved after a short debounce, flushed on blur / note switch /
+ * create / delete through a serial write queue, and broadcast with
+ * `notes-changed` so Quick Search and Note Preview refresh themselves.
+ */
 export function MainWindow() {
   const { settings, shortcutStatus, isDesktop } = useAppSettings();
 
   const [initialNoteId] = useState<string | null>(() => getInitialNoteId());
   const [notes, setNotes] = useState<Note[]>([]);
-  const [searchValue, setSearchValue] = useState("");
+  const [selectedNote, setSelectedNote] = useState<Note | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [searchValue, setSearchValue] = useState("");
+  const [tagUsages, setTagUsages] = useState<TagUsage[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [databaseStatus, setDatabaseStatus] =
     useState<DatabaseStatus>("loading");
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -101,30 +131,63 @@ export function MainWindow() {
   const [savePhase, setSavePhase] = useState<EditorSaveState>("idle");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<EditorViewMode>("split");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [pendingEditorFocusId, setPendingEditorFocusId] = useState<
+    string | null
+  >(null);
 
-  const settingsButtonRef = useRef<HTMLButtonElement>(null);
-  const wasSettingsOpenRef = useRef(false);
+  // Refs mirror asynchronous state so event handlers, timers and the serial
+  // write queue always read the latest draft without stale closures.
   const notesRef = useRef<Note[]>([]);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchValueRef = useRef("");
+  const selectedNoteRef = useRef<Note | null>(null);
   const selectedIdRef = useRef<string | null>(null);
-  const pendingSelectRef = useRef<string | null>(initialNoteId);
-  const initialNoteIdRef = useRef<string | null>(initialNoteId);
+  const selectedTagsRef = useRef<string[]>([]);
+  const searchValueRef = useRef("");
+  const totalCountRef = useRef(0);
+  const viewModeRef = useRef<EditorViewMode>("split");
 
-  // Local edit tracking keeps in-progress typing from being overwritten by a
-  // list refresh that started before the edit was persisted.
   const editVersionRef = useRef(new Map<string, number>());
   const persistedVersionRef = useRef(new Map<string, number>());
   const baselineRef = useRef(new Map<string, NoteFields>());
+  // Fields captured by an insert that has not completed yet; edits on top of
+  // it must be queued as updates after the insert.
+  const insertSnapshotsRef = useRef(new Map<string, NoteFields>());
+  // Fields of the most recent write queued per note: makes blur + switch (or
+  // blur + click) idempotent instead of queueing duplicate snapshots.
+  const pendingWriteFieldsRef = useRef(new Map<string, NoteFields>());
+  const pendingWritePromisesRef = useRef(new Map<string, Promise<void>>());
+  // Optimistic tag usages (per note) that must survive a list refresh started
+  // before the tag write landed.
+  const pendingTagUsagesRef = useRef(new Map<string, string[]>());
+  // Notes created/deleted optimistically that storage may not reflect yet.
+  const pendingInsertIdsRef = useRef(new Set<string>());
+  const pendingDeleteIdsRef = useRef(new Set<string>());
+  // Notes that can never be written again (failed insert or successful delete).
+  const deadNoteIdsRef = useRef(new Set<string>());
 
-  // Writes are serialised so a blur-save and a delete (or a new-note followed
-  // by typing) can never reach storage out of order.
+  const savePhaseRef = useRef(new Map<string, EditorSaveState>());
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const queryEpochRef = useRef(0);
   const queryRequestRef = useRef(0);
+  const tagRequestRef = useRef(0);
+  const totalRequestRef = useRef(0);
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingSelectRef = useRef<string | null>(initialNoteId);
+  const initialNoteIdRef = useRef<string | null>(initialNoteId);
+  const lastFiltersKeyRef = useRef<string | null>(null);
+
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const toggleSidebarRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const wasSettingsOpenRef = useRef(false);
 
   function invalidateQueries() {
     queryEpochRef.current += 1;
+  }
+
+  function bumpRefresh() {
+    setRefreshToken((token) => token + 1);
   }
 
   function applyNotes(update: Note[] | ((previous: Note[]) => Note[])) {
@@ -135,13 +198,72 @@ export function MainWindow() {
     setNotes(next);
   }
 
-  function selectNote(noteId: string | null) {
-    selectedIdRef.current = noteId;
-    setSelectedNoteId(noteId);
+  function applySelected(note: Note | null) {
+    const nextId = note?.id ?? null;
+
+    selectedNoteRef.current = note;
+    setSelectedNote(note);
+
+    if (selectedIdRef.current !== nextId) {
+      selectedIdRef.current = nextId;
+      setSelectedNoteId(nextId);
+      setSavePhase(nextId ? (savePhaseRef.current.get(nextId) ?? "idle") : "idle");
+    }
   }
 
-  function bumpRefresh() {
-    setRefreshToken((token) => token + 1);
+  function applySelectedTags(tags: string[]) {
+    selectedTagsRef.current = tags;
+    setSelectedTags(tags);
+  }
+
+  function applySearchValue(value: string) {
+    searchValueRef.current = value;
+    setSearchValue(value);
+  }
+
+  function applyTagUsages(usages: TagUsage[]) {
+    setTagUsages(usages);
+  }
+
+  function applyTotalCount(count: number) {
+    const safe = Math.max(0, count);
+
+    totalCountRef.current = safe;
+    setTotalCount(safe);
+  }
+
+  function applyViewMode(mode: EditorViewMode) {
+    viewModeRef.current = mode;
+    setViewMode(mode);
+  }
+
+  function setNoteSavePhase(noteId: string, phase: EditorSaveState) {
+    savePhaseRef.current.set(noteId, phase);
+
+    if (selectedIdRef.current === noteId) {
+      setSavePhase(phase);
+    }
+  }
+
+  function applyTagUsagesForNote(noteId: string, tags: string[]) {
+    // Read the latest usages from the previous state updater so consecutive
+    // edits in one tick cannot drop each other.
+    setTagUsages((current) => {
+      const next = [
+        ...current.filter((usage) => usage.noteId !== noteId),
+        ...tags.map((tag) => ({ noteId, tag })),
+      ];
+
+      return next;
+    });
+  }
+
+  function findNoteById(noteId: string): Note | null {
+    if (selectedNoteRef.current?.id === noteId) {
+      return selectedNoteRef.current;
+    }
+
+    return notesRef.current.find((note) => note.id === noteId) ?? null;
   }
 
   function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
@@ -155,12 +277,44 @@ export function MainWindow() {
     return queued;
   }
 
+  function clearDebounceTimer() {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }
+
+  function scheduleAutosave(noteId: string) {
+    clearDebounceTimer();
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void flushNote(noteId);
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }
+
+  /**
+   * Merge freshly queried server notes with local drafts. A note whose local
+   * edit version is ahead of its persisted version keeps its optimistic copy so
+   * a refresh that started before a write can never roll the editor back.
+   */
   function mergeServerNotes(serverNotes: Note[], isRecent: boolean): Note[] {
     const localNotes = notesRef.current;
     const localById = new Map(localNotes.map((note) => [note.id, note]));
+    const selected = selectedNoteRef.current;
+
+    if (selected && !localById.has(selected.id)) {
+      localById.set(selected.id, selected);
+    }
+
     const merged: Note[] = [];
+    const pendingDeletes = pendingDeleteIdsRef.current;
+    const deadNotes = deadNoteIdsRef.current;
 
     for (const serverNote of serverNotes) {
+      if (pendingDeletes.has(serverNote.id) || deadNotes.has(serverNote.id)) {
+        continue;
+      }
+
       const localNote = localById.get(serverNote.id);
 
       if (!localNote) {
@@ -187,8 +341,8 @@ export function MainWindow() {
         const persistedVersion =
           persistedVersionRef.current.get(localNote.id) ?? 0;
 
-        // Keep a note whose insert is still queued so it does not blink out
-        // of the list while the write completes.
+        // Keep notes whose insert or update is still queued so they do not
+        // blink out of the list while the write completes.
         if (localVersion > persistedVersion) {
           merged.push(localNote);
         }
@@ -203,15 +357,25 @@ export function MainWindow() {
     return sortNotes(merged);
   }
 
-  // Load the list whenever the query or the refresh token changes.
+  // Load the filtered list whenever the query, tag filters or refresh token
+  // change. Query/filter changes are "query driven": the selection follows the
+  // new result set (first match or the no-results state). Refreshes after a
+  // save are not: if the edited note just left the active filter it stays open
+  // in the editor so autosave never yanks a note away mid-sentence.
   useEffect(() => {
-    const epoch = queryEpochRef.current;
     const requestId = ++queryRequestRef.current;
+    const epoch = queryEpochRef.current;
+    const filtersKey = `${searchValue}\u0000${selectedTags.join("\u0001")}`;
+    const queryDriven = lastFiltersKeyRef.current !== filtersKey;
+
+    lastFiltersKeyRef.current = filtersKey;
+
     const parsedQuery = parseQuery(searchValue);
     const isRecent = parsedQuery.type === "recent";
+    const tagFilters = [...selectedTags];
     let cancelled = false;
 
-    searchNotes(parsedQuery)
+    searchNotes(parsedQuery, tagFilters)
       .then((serverNotes) => {
         if (
           cancelled ||
@@ -222,19 +386,21 @@ export function MainWindow() {
         }
 
         const mergedNotes = mergeServerNotes(serverNotes, isRecent);
-        applyNotes(mergedNotes);
-        setDatabaseStatus("ready");
 
+        applyNotes(mergedNotes);
+        // A successful read must not hide a storage banner caused by a failed
+        // save: only an explicit retry or a successful write clears that state.
+        setDatabaseStatus((current) => (current === "error" ? "error" : "ready"));
+
+        let nextSelected = selectedNoteRef.current;
         const pendingId = pendingSelectRef.current;
-        let nextSelectedId = selectedIdRef.current;
 
         if (pendingId !== null) {
-          const pendingFound = mergedNotes.some(
-            (note) => note.id === pendingId,
-          );
+          const pendingFound =
+            mergedNotes.find((note) => note.id === pendingId) ?? null;
 
           if (pendingFound) {
-            nextSelectedId = pendingId;
+            nextSelected = pendingFound;
             pendingSelectRef.current = null;
 
             if (initialNoteIdRef.current === pendingId) {
@@ -243,6 +409,7 @@ export function MainWindow() {
             }
           } else if (isRecent) {
             pendingSelectRef.current = null;
+            nextSelected = null;
 
             if (initialNoteIdRef.current === pendingId) {
               initialNoteIdRef.current = null;
@@ -260,15 +427,34 @@ export function MainWindow() {
           }
         }
 
-        if (
-          !nextSelectedId ||
-          !mergedNotes.some((note) => note.id === nextSelectedId)
-        ) {
-          nextSelectedId = mergedNotes[0]?.id ?? null;
+        if (queryDriven || !nextSelected) {
+          const inList = nextSelected
+            ? (mergedNotes.find((note) => note.id === nextSelected!.id) ?? null)
+            : null;
+
+          nextSelected = inList ?? mergedNotes[0] ?? null;
+        } else {
+          const inList =
+            mergedNotes.find((note) => note.id === nextSelected!.id) ?? null;
+
+          if (inList) {
+            nextSelected = inList;
+          }
+          // Otherwise the open note is pinned outside the current filter.
         }
 
-        if (nextSelectedId !== selectedIdRef.current) {
-          selectNote(nextSelectedId);
+        if (nextSelected) {
+          if (
+            selectedIdRef.current !== nextSelected.id ||
+            selectedNoteRef.current !== nextSelected
+          ) {
+            applySelected(nextSelected);
+          }
+        } else if (
+          selectedIdRef.current !== null ||
+          selectedNoteRef.current !== null
+        ) {
+          applySelected(null);
         }
       })
       .catch((error: unknown) => {
@@ -287,9 +473,94 @@ export function MainWindow() {
     return () => {
       cancelled = true;
     };
-    // mergeServerNotes/applyNotes only read refs and stable setters.
+    // mergeServerNotes/apply* only read refs and stable setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchValue, refreshToken]);
+  }, [searchValue, selectedTags, refreshToken]);
+
+  // Tag tree data always comes from `listTagUsages`, with optimistic tag edits
+  // overlaid so the sidebar reflects a chip change before its write settles.
+  useEffect(() => {
+    const requestId = ++tagRequestRef.current;
+    let cancelled = false;
+
+    listTagUsages()
+      .then((serverUsages) => {
+        if (cancelled || requestId !== tagRequestRef.current) {
+          return;
+        }
+
+        const pendingTags = pendingTagUsagesRef.current;
+        const pendingDeletes = pendingDeleteIdsRef.current;
+        const deadNotes = deadNoteIdsRef.current;
+        const merged = serverUsages.filter(
+          (usage) =>
+            !pendingTags.has(usage.noteId) &&
+            !pendingDeletes.has(usage.noteId) &&
+            !deadNotes.has(usage.noteId),
+        );
+
+        for (const [noteId, tags] of pendingTags) {
+          for (const tag of tags) {
+            merged.push({ noteId, tag });
+          }
+        }
+
+        applyTagUsages(merged);
+      })
+      .catch((error: unknown) => {
+        if (cancelled || requestId !== tagRequestRef.current) {
+          return;
+        }
+
+        console.error("Failed to load tags", error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshToken]);
+
+  // "All notes" count. Pending optimistic creates/deletes are accounted for so
+  // a refresh started before the write settled cannot make the badge flicker.
+  useEffect(() => {
+    const requestId = ++totalRequestRef.current;
+    let cancelled = false;
+
+    listNotes()
+      .then((allNotes) => {
+        if (cancelled || requestId !== totalRequestRef.current) {
+          return;
+        }
+
+        const ids = new Set(allNotes.map((note) => note.id));
+        let count = allNotes.length;
+
+        for (const noteId of pendingInsertIdsRef.current) {
+          if (!ids.has(noteId)) {
+            count += 1;
+          }
+        }
+
+        for (const noteId of pendingDeleteIdsRef.current) {
+          if (ids.has(noteId)) {
+            count -= 1;
+          }
+        }
+
+        applyTotalCount(count);
+      })
+      .catch((error: unknown) => {
+        if (cancelled || requestId !== totalRequestRef.current) {
+          return;
+        }
+
+        console.error("Failed to count notes", error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -324,30 +595,52 @@ export function MainWindow() {
     };
   }, [notice]);
 
-  // Switching notes starts a fresh editor status line.
+  // Clear the one-shot "focus the editor" flag shortly after the editor that
+  // consumed it has mounted, so remounting for a view switch never re-focuses.
   useEffect(() => {
-    setSavePhase("idle");
-  }, [selectedNoteId]);
+    if (!pendingEditorFocusId) {
+      return;
+    }
 
-  // Return focus to the Settings button after the dialog closes, independent
-  // of whether this browser focuses buttons on mouse click.
+    const timer = window.setTimeout(() => {
+      setPendingEditorFocusId((current) =>
+        current === pendingEditorFocusId ? null : current,
+      );
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [pendingEditorFocusId, viewMode, selectedNoteId]);
+
+  // Return focus to the Settings button after the dialog closes, independent of
+  // whether the browser focuses buttons on mouse click. When the sidebar is
+  // collapsed, fall back to the sidebar toggle so focus is never lost.
   useEffect(() => {
     if (wasSettingsOpenRef.current && !settingsOpen) {
-      settingsButtonRef.current?.focus();
+      const settingsButton = settingsButtonRef.current;
+
+      if (settingsButton && settingsButton.getClientRects().length > 0) {
+        settingsButton.focus();
+      } else {
+        toggleSidebarRef.current?.focus();
+      }
     }
 
     wasSettingsOpenRef.current = settingsOpen;
   }, [settingsOpen]);
 
-  const selectedNote = useMemo(
-    () => notes.find((note) => note.id === selectedNoteId) ?? null,
-    [notes, selectedNoteId],
+  const tagSuggestions = useMemo(
+    () => listTagNamesByFrequency(tagUsages),
+    [tagUsages],
   );
 
   async function handleOpenQuickSearch() {
     setNotice(null);
 
     try {
+      // Wait for any queued draft write so Quick Search sees the latest text.
+      await flushNote(selectedIdRef.current);
       await showQuickSearch();
     } catch (error) {
       console.error("Failed to open quick search", error);
@@ -358,61 +651,444 @@ export function MainWindow() {
     }
   }
 
-  function handleSearchChange(value: string) {
-    searchValueRef.current = value;
-    setSearchValue(value);
+  function handleSearchInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const value = event.currentTarget.value;
+
+    if (value === searchValueRef.current) {
+      return;
+    }
+
+    // A filter change can switch the open note; flush the draft first.
+    flushNote(selectedIdRef.current);
+    applySearchValue(value);
   }
 
-  function handleClearSearch() {
-    handleSearchChange("");
+  function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape" && searchValueRef.current !== "") {
+      event.preventDefault();
+      event.stopPropagation();
+      flushNote(selectedIdRef.current);
+      applySearchValue("");
+    }
+  }
+
+  function handleClearSearchInput() {
+    flushNote(selectedIdRef.current);
+    applySearchValue("");
     searchInputRef.current?.focus();
+  }
+
+  function handleEmptyClear() {
+    flushNote(selectedIdRef.current);
+    applySearchValue("");
+    applySelectedTags([]);
+    searchInputRef.current?.focus();
+  }
+
+  function handleAllNotes() {
+    flushNote(selectedIdRef.current);
+    applySearchValue("");
+    applySelectedTags([]);
+    setNotice(null);
+  }
+
+  function handleToggleTag(tag: string) {
+    flushNote(selectedIdRef.current);
+
+    const current = selectedTagsRef.current;
+    const next = current.includes(tag)
+      ? current.filter((candidate) => candidate !== tag)
+      : [...current, tag];
+
+    applySelectedTags(next);
+  }
+
+  function handleRemoveTagFilter(tag: string) {
+    flushNote(selectedIdRef.current);
+    applySelectedTags(
+      selectedTagsRef.current.filter((candidate) => candidate !== tag),
+    );
+  }
+
+  function handleClearTagFilters() {
+    flushNote(selectedIdRef.current);
+    applySelectedTags([]);
   }
 
   function handleRetryLoad() {
     setDatabaseStatus("loading");
+    flushNote(selectedIdRef.current);
     invalidateQueries();
     bumpRefresh();
   }
 
-  // A tray/shortcut event can switch notes while a field still has DOM focus
-  // (no click happened, so no blur fired). Blur first so the editor saves the
-  // note that is being left before the selection changes underneath it.
-  function commitActiveEditorField() {
-    const activeElement = document.activeElement;
-
-    if (
-      activeElement instanceof HTMLElement &&
-      activeElement.closest(".note-editor")
-    ) {
-      activeElement.blur();
-    }
+  function handleToggleSidebar() {
+    setSidebarCollapsed((collapsed) => !collapsed);
   }
 
-  function handleCreateNote() {
-    const note = buildNewNote();
-    const previousSearch = searchValueRef.current;
-
-    commitActiveEditorField();
-    editVersionRef.current.set(note.id, 1);
-    applyNotes((currentNotes) => [note, ...currentNotes]);
-    selectNote(note.id);
-    setNotice(null);
-
-    if (previousSearch !== "") {
-      handleSearchChange("");
+  function handleChangeViewMode(mode: EditorViewMode) {
+    if (viewModeRef.current === mode) {
+      return;
     }
 
+    flushNote(selectedIdRef.current);
+    applyViewMode(mode);
+  }
+
+  function handleContentChange(content: string) {
+    const noteId = selectedIdRef.current;
+    const current = selectedNoteRef.current;
+
+    if (!noteId || !current || current.id !== noteId) {
+      return;
+    }
+
+    if (current.content === content) {
+      return;
+    }
+
+    const next: Note = { ...current, content, title: deriveTitle(content) };
+
+    selectedNoteRef.current = next;
+    setSelectedNote(next);
+    applyNotes((currentNotes) =>
+      currentNotes.map((note) => (note.id === noteId ? next : note)),
+    );
+
+    editVersionRef.current.set(
+      noteId,
+      (editVersionRef.current.get(noteId) ?? 0) + 1,
+    );
+    setNoteSavePhase(noteId, "saving");
+    scheduleAutosave(noteId);
+  }
+
+  function handleTagsChange(rawTags: string[]) {
+    const noteId = selectedIdRef.current;
+    const current = selectedNoteRef.current;
+
+    if (!noteId || !current || current.id !== noteId) {
+      return;
+    }
+
+    const tags = normalizeTagList(rawTags);
+
+    if (sameStringList(current.tags, tags)) {
+      return;
+    }
+
+    const next: Note = { ...current, tags };
+
+    selectedNoteRef.current = next;
+    setSelectedNote(next);
+    applyNotes((currentNotes) =>
+      currentNotes.map((note) => (note.id === noteId ? next : note)),
+    );
+
+    editVersionRef.current.set(
+      noteId,
+      (editVersionRef.current.get(noteId) ?? 0) + 1,
+    );
+
+    // Optimistic sidebar tag tree update; the write refresh confirms it.
+    pendingTagUsagesRef.current.set(noteId, [...tags]);
+    applyTagUsagesForNote(noteId, tags);
+    setNoteSavePhase(noteId, "saving");
+    scheduleAutosave(noteId);
+  }
+
+  function handleEditorBlur() {
+    flushNote(selectedIdRef.current);
+  }
+
+  function handleTagsBlur() {
+    flushNote(selectedIdRef.current);
+  }
+
+  function handleSaveShortcut() {
+    flushNote(selectedIdRef.current);
+  }
+
+  /**
+   * Persist the given note's current draft (if any) through the serial write
+   * queue. Safe to call repeatedly: an identical snapshot that is already
+   * queued or in flight is not written twice. Resolves once the write settles
+   * (errors are reported through save state and the storage banner).
+   */
+  function flushNote(noteId: string | null): Promise<void> {
+    if (!noteId) {
+      return Promise.resolve();
+    }
+
+    if (selectedIdRef.current === noteId) {
+      clearDebounceTimer();
+    }
+
+    const note = findNoteById(noteId);
+
+    if (!note || deadNoteIdsRef.current.has(noteId)) {
+      return Promise.resolve();
+    }
+
+    const fields = pickFields(note);
+    const queuedFields = pendingWriteFieldsRef.current.get(noteId);
+
+    if (queuedFields && sameFields(queuedFields, fields)) {
+      setNoteSavePhase(noteId, "saving");
+      return pendingWritePromisesRef.current.get(noteId) ?? Promise.resolve();
+    }
+
+    const insertFields = insertSnapshotsRef.current.get(noteId);
+
+    if (insertFields && sameFields(insertFields, fields)) {
+      // The pending insert already carries this exact state.
+      return pendingWritePromisesRef.current.get(noteId) ?? Promise.resolve();
+    }
+
+    const version = editVersionRef.current.get(noteId) ?? 0;
+    const persisted = persistedVersionRef.current.get(noteId) ?? 0;
+    const baseline = baselineRef.current.get(noteId);
+
+    if (version <= persisted) {
+      if (savePhaseRef.current.get(noteId) === "saving") {
+        setNoteSavePhase(noteId, "saved");
+      }
+
+      return Promise.resolve();
+    }
+
+    if (baseline && sameFields(baseline, fields)) {
+      // Edit → undo back to the persisted state: nothing to write.
+      persistedVersionRef.current.set(noteId, version);
+      setNoteSavePhase(noteId, "saved");
+      return Promise.resolve();
+    }
+
+    const contentChanged =
+      !baseline ||
+      baseline.content !== fields.content ||
+      baseline.title !== fields.title;
+    const tagsChanged = !baseline || !sameStringList(baseline.tags, fields.tags);
+    const reason: SaveReason = contentChanged
+      ? "updated"
+      : tagsChanged
+        ? "tags"
+        : "updated";
+
+    const snapshot: Note = {
+      ...note,
+      tags: [...note.tags],
+      updatedAt: new Date().toISOString(),
+    };
+    const snapshotFields = pickFields(snapshot);
+
+    pendingWriteFieldsRef.current.set(noteId, snapshotFields);
+
+    // Reflect the new timestamp immediately; the refresh after the write
+    // re-sorts the list by updatedAt.
+    if (selectedNoteRef.current?.id === noteId) {
+      selectedNoteRef.current = snapshot;
+      setSelectedNote(snapshot);
+    }
+
+    applyNotes((currentNotes) =>
+      currentNotes.map((item) => (item.id === noteId ? snapshot : item)),
+    );
+    setNoteSavePhase(noteId, "saving");
     invalidateQueries();
 
     const write = enqueueWrite(async () => {
-      await insertNote(note);
+      if (deadNoteIdsRef.current.has(noteId)) {
+        return false;
+      }
+
+      await updateStoredNote(snapshot);
+      persistedVersionRef.current.set(
+        noteId,
+        Math.max(persistedVersionRef.current.get(noteId) ?? 0, version),
+      );
+      baselineRef.current.set(noteId, snapshotFields);
+
+      const pendingTags = pendingTagUsagesRef.current.get(noteId);
+
+      if (pendingTags && sameStringList(pendingTags, snapshot.tags)) {
+        pendingTagUsagesRef.current.delete(noteId);
+      }
+
+      return true;
     });
 
-    write
-      .then(() => {
-        persistedVersionRef.current.set(note.id, 1);
-        baselineRef.current.set(note.id, pickFields(note));
-        void notifyNotesChanged({ noteId: note.id, reason: "created" }).catch(
+    const settled = write
+      .then((saved) => {
+        const queued = pendingWriteFieldsRef.current.get(noteId);
+
+        if (queued && sameFields(queued, snapshotFields)) {
+          pendingWriteFieldsRef.current.delete(noteId);
+        }
+
+        if (!saved) {
+          return;
+        }
+
+        const latestVersion = editVersionRef.current.get(noteId) ?? 0;
+        const persistedNow = persistedVersionRef.current.get(noteId) ?? 0;
+        const latestNote = findNoteById(noteId);
+        const latestBaseline = baselineRef.current.get(noteId);
+
+        if (latestVersion <= persistedNow) {
+          setNoteSavePhase(noteId, "saved");
+        } else if (
+          latestNote &&
+          latestBaseline &&
+          sameFields(pickFields(latestNote), latestBaseline)
+        ) {
+          // Edits after this snapshot only reverted it; nothing left to write.
+          persistedVersionRef.current.set(noteId, latestVersion);
+          setNoteSavePhase(noteId, "saved");
+        } else {
+          setNoteSavePhase(noteId, "saving");
+
+          if (
+            selectedIdRef.current === noteId &&
+            debounceTimerRef.current === null
+          ) {
+            scheduleAutosave(noteId);
+          }
+        }
+
+        setDatabaseStatus((current) =>
+          current === "error" ? "ready" : current,
+        );
+        void notifyNotesChanged({ noteId, reason }).catch(reportEventError);
+        invalidateQueries();
+        bumpRefresh();
+      })
+      .catch((error: unknown) => {
+        console.error("Failed to save note", error);
+
+        const queued = pendingWriteFieldsRef.current.get(noteId);
+
+        if (queued && sameFields(queued, snapshotFields)) {
+          pendingWriteFieldsRef.current.delete(noteId);
+        }
+
+        setNoteSavePhase(noteId, "error");
+        setDatabaseStatus("error");
+      });
+
+    pendingWritePromisesRef.current.set(noteId, settled);
+    void settled.then(() => {
+      if (pendingWritePromisesRef.current.get(noteId) === settled) {
+        pendingWritePromisesRef.current.delete(noteId);
+      }
+    });
+
+    return settled;
+  }
+
+  function handleSelectNote(noteId: string) {
+    if (selectedIdRef.current === noteId) {
+      return;
+    }
+
+    const target = notesRef.current.find((note) => note.id === noteId) ?? null;
+
+    if (!target) {
+      return;
+    }
+
+    // Capture the draft being left before the editor switches underneath it.
+    flushNote(selectedIdRef.current);
+    setPendingEditorFocusId((current) => (current === noteId ? current : null));
+
+    applySelected(target);
+    setNotice(null);
+  }
+
+  function handleCreateNote() {
+    const previousSearch = searchValueRef.current;
+    const previousTags = [...selectedTagsRef.current];
+
+    flushNote(selectedIdRef.current);
+
+    const note = buildNewNote();
+    const noteId = note.id;
+
+    insertSnapshotsRef.current.set(noteId, pickFields(note));
+    editVersionRef.current.set(noteId, 1);
+    persistedVersionRef.current.set(noteId, 0);
+    deadNoteIdsRef.current.delete(noteId);
+    pendingDeleteIdsRef.current.delete(noteId);
+    pendingInsertIdsRef.current.add(noteId);
+    savePhaseRef.current.delete(noteId);
+
+    // A new note must be visible, so clear the search and tag filters.
+    applySearchValue("");
+    applySelectedTags([]);
+
+    applyNotes((currentNotes) => sortNotes([note, ...currentNotes]));
+    applyTotalCount(totalCountRef.current + 1);
+    applySelected(note);
+    setNotice(null);
+
+    if (viewModeRef.current === "preview") {
+      applyViewMode("split");
+    }
+
+    setPendingEditorFocusId(noteId);
+    invalidateQueries();
+
+    const write = enqueueWrite(async () => {
+      if (deadNoteIdsRef.current.has(noteId)) {
+        return false;
+      }
+
+      await insertNote(note);
+      insertSnapshotsRef.current.delete(noteId);
+      baselineRef.current.set(noteId, pickFields(note));
+      persistedVersionRef.current.set(
+        noteId,
+        Math.max(persistedVersionRef.current.get(noteId) ?? 0, 1),
+      );
+
+      return true;
+    });
+
+    const settled = write
+      .then((created) => {
+        pendingInsertIdsRef.current.delete(noteId);
+        pendingWritePromisesRef.current.delete(noteId);
+
+        if (!created) {
+          return;
+        }
+
+        const latestVersion = editVersionRef.current.get(noteId) ?? 0;
+        const persistedNow = persistedVersionRef.current.get(noteId) ?? 0;
+        const latestNote = findNoteById(noteId);
+        const baseline = baselineRef.current.get(noteId);
+
+        if (latestVersion <= persistedNow) {
+          setNoteSavePhase(noteId, "saved");
+        } else if (
+          latestNote &&
+          baseline &&
+          sameFields(pickFields(latestNote), baseline)
+        ) {
+          persistedVersionRef.current.set(noteId, latestVersion);
+          setNoteSavePhase(noteId, "saved");
+        } else {
+          setNoteSavePhase(noteId, "saving");
+
+          if (
+            selectedIdRef.current === noteId &&
+            debounceTimerRef.current === null
+          ) {
+            scheduleAutosave(noteId);
+          }
+        }
+
+        void notifyNotesChanged({ noteId, reason: "created" }).catch(
           reportEventError,
         );
         invalidateQueries();
@@ -420,15 +1096,28 @@ export function MainWindow() {
       })
       .catch((error: unknown) => {
         console.error("Failed to create note", error);
-        editVersionRef.current.delete(note.id);
-        persistedVersionRef.current.delete(note.id);
-        baselineRef.current.delete(note.id);
-        applyNotes((currentNotes) =>
-          currentNotes.filter((candidate) => candidate.id !== note.id),
-        );
 
-        if (selectedIdRef.current === note.id) {
-          selectNote(notesRef.current[0]?.id ?? null);
+        pendingInsertIdsRef.current.delete(noteId);
+        pendingWritePromisesRef.current.delete(noteId);
+        deadNoteIdsRef.current.add(noteId);
+        insertSnapshotsRef.current.delete(noteId);
+        pendingWriteFieldsRef.current.delete(noteId);
+        pendingTagUsagesRef.current.delete(noteId);
+        editVersionRef.current.delete(noteId);
+        persistedVersionRef.current.delete(noteId);
+        baselineRef.current.delete(noteId);
+        savePhaseRef.current.delete(noteId);
+
+        applyNotes((currentNotes) =>
+          currentNotes.filter((candidate) => candidate.id !== noteId),
+        );
+        applyTotalCount(totalCountRef.current - 1);
+
+        if (selectedIdRef.current === noteId) {
+          const fallback = notesRef.current[0] ?? null;
+
+          applySelected(fallback);
+          setSavePhase("idle");
         }
 
         setDatabaseStatus("error");
@@ -437,148 +1126,16 @@ export function MainWindow() {
           text: "Couldn't create a new note. Your other notes are unchanged.",
         });
 
-        if (previousSearch !== "") {
-          handleSearchChange(previousSearch);
+        if (previousSearch !== "" || previousTags.length > 0) {
+          applySearchValue(previousSearch);
+          applySelectedTags(previousTags);
         }
 
         invalidateQueries();
         bumpRefresh();
       });
-  }
 
-  function handleSelectNote(noteId: string) {
-    if (selectedIdRef.current === noteId) {
-      return;
-    }
-
-    selectNote(noteId);
-    setNotice(null);
-  }
-
-  function handleUpdateNote(updates: NoteFields) {
-    const noteId = selectedIdRef.current;
-
-    if (!noteId) {
-      return;
-    }
-
-    editVersionRef.current.set(
-      noteId,
-      (editVersionRef.current.get(noteId) ?? 0) + 1,
-    );
-
-    applyNotes((currentNotes) =>
-      currentNotes.map((note) =>
-        note.id === noteId ? { ...note, ...updates } : note,
-      ),
-    );
-
-    setSavePhase((phase) => (phase === "error" ? "idle" : phase));
-  }
-
-  function saveNoteSnapshot(
-    current: Note,
-    updates: Partial<NoteFields>,
-    reason: "updated" | "tags",
-  ) {
-    const noteId = current.id;
-    const version = editVersionRef.current.get(noteId) ?? 0;
-    const snapshot: Note = {
-      ...current,
-      ...updates,
-      // Keep the same tags array reference for title/content saves so the tag
-      // editor does not treat a routine save as new incoming data.
-      tags: updates.tags ? [...updates.tags] : current.tags,
-      updatedAt: new Date().toISOString(),
-    };
-
-    // Reflect the new timestamp and any patch immediately; the refresh after
-    // the write re-sorts the list by updatedAt.
-    applyNotes((currentNotes) =>
-      currentNotes.map((note) => (note.id === noteId ? snapshot : note)),
-    );
-
-    invalidateQueries();
-    setSavePhase("saving");
-
-    const write = enqueueWrite(async () => {
-      await updateStoredNote(snapshot);
-      persistedVersionRef.current.set(
-        noteId,
-        Math.max(persistedVersionRef.current.get(noteId) ?? 0, version),
-      );
-      baselineRef.current.set(noteId, pickFields(snapshot));
-    });
-
-    write
-      .then(() => {
-        setSavePhase("saved");
-        void notifyNotesChanged({ noteId, reason }).catch(reportEventError);
-        invalidateQueries();
-        bumpRefresh();
-      })
-      .catch((error: unknown) => {
-        console.error("Failed to save note", error);
-        setSavePhase("error");
-        setDatabaseStatus("error");
-      });
-  }
-
-  function handleSaveNote() {
-    const noteId = selectedIdRef.current;
-
-    if (!noteId) {
-      return;
-    }
-
-    const current = notesRef.current.find((note) => note.id === noteId);
-
-    if (!current) {
-      return;
-    }
-
-    const baseline = baselineRef.current.get(noteId);
-
-    if (baseline && sameFields(baseline, pickFields(current))) {
-      return;
-    }
-
-    saveNoteSnapshot(current, {}, "updated");
-  }
-
-  function handleSaveTags(tags: string[]) {
-    const noteId = selectedIdRef.current;
-
-    if (!noteId) {
-      return;
-    }
-
-    const current = notesRef.current.find((note) => note.id === noteId);
-
-    if (!current) {
-      return;
-    }
-
-    const baseline = baselineRef.current.get(noteId);
-
-    if (baseline && sameStringList(baseline.tags, tags)) {
-      if (!sameStringList(current.tags, tags)) {
-        applyNotes((currentNotes) =>
-          currentNotes.map((note) =>
-            note.id === noteId ? { ...note, tags: [...tags] } : note,
-          ),
-        );
-      }
-
-      return;
-    }
-
-    editVersionRef.current.set(
-      noteId,
-      (editVersionRef.current.get(noteId) ?? 0) + 1,
-    );
-
-    saveNoteSnapshot(current, { tags: [...tags] }, "tags");
+    pendingWritePromisesRef.current.set(noteId, settled);
   }
 
   function handleDeleteNote() {
@@ -588,24 +1145,52 @@ export function MainWindow() {
       return;
     }
 
-    const remainingNotes = notesRef.current.filter(
-      (note) => note.id !== noteId,
-    );
+    clearDebounceTimer();
 
-    applyNotes(remainingNotes);
-    selectNote(remainingNotes[0]?.id ?? null);
+    const currentList = notesRef.current;
+    const removedIndex = Math.max(
+      0,
+      currentList.findIndex((note) => note.id === noteId),
+    );
+    const deletedTags =
+      selectedNoteRef.current?.tags ??
+      currentList.find((note) => note.id === noteId)?.tags ??
+      [];
+    const remaining = currentList.filter((note) => note.id !== noteId);
+    const nextSelected =
+      remaining[removedIndex] ?? remaining[removedIndex - 1] ?? null;
+
+    // Optimistic removal: the list, tag tree, counts and selection move on
+    // immediately; the delete is queued behind any in-flight save for the note.
+    applyNotes(remaining);
+    pendingDeleteIdsRef.current.add(noteId);
+    insertSnapshotsRef.current.delete(noteId);
+    pendingWriteFieldsRef.current.delete(noteId);
+    pendingTagUsagesRef.current.delete(noteId);
     editVersionRef.current.delete(noteId);
     persistedVersionRef.current.delete(noteId);
     baselineRef.current.delete(noteId);
+    savePhaseRef.current.delete(noteId);
+
+    if (deletedTags.length > 0) {
+      applyTagUsagesForNote(noteId, []);
+    }
+
+    applyTotalCount(totalCountRef.current - 1);
+    applySelected(nextSelected);
     setNotice(null);
     invalidateQueries();
 
     const write = enqueueWrite(async () => {
       await deleteStoredNote(noteId);
+      deadNoteIdsRef.current.add(noteId);
     });
 
     write
       .then(() => {
+        pendingDeleteIdsRef.current.delete(noteId);
+        deadNoteIdsRef.current.add(noteId);
+
         void notifyNotesChanged({ noteId, reason: "deleted" }).catch(
           reportEventError,
         );
@@ -614,30 +1199,31 @@ export function MainWindow() {
       })
       .catch((error: unknown) => {
         console.error("Failed to delete note", error);
+
+        pendingDeleteIdsRef.current.delete(noteId);
+        deadNoteIdsRef.current.delete(noteId);
         setDatabaseStatus("error");
         setNotice({
           tone: "error",
           text: "Couldn't delete that note. It is still in your list.",
         });
+
         invalidateQueries();
         bumpRefresh();
       });
   }
 
   async function handleEditNoteRequest(noteId: string) {
-    const knownLocally = notesRef.current.some((note) => note.id === noteId);
+    // Save the draft being left before the editor switches to the target.
+    await flushNote(selectedIdRef.current);
 
-    if (!knownLocally) {
+    let target: Note | null =
+      notesRef.current.find((note) => note.id === noteId) ??
+      (selectedNoteRef.current?.id === noteId ? selectedNoteRef.current : null);
+
+    if (!target) {
       try {
-        const fetchedNote = await getNoteById(noteId);
-
-        if (!fetchedNote) {
-          setNotice({
-            tone: "error",
-            text: "That note is no longer available. It may have been deleted.",
-          });
-          return;
-        }
+        target = await getNoteById(noteId);
       } catch (error) {
         console.error("Failed to look up note", error);
         setNotice({
@@ -646,24 +1232,39 @@ export function MainWindow() {
         });
         return;
       }
+
+      if (!target) {
+        setNotice({
+          tone: "error",
+          text: "That note is no longer available. It may have been deleted.",
+        });
+        return;
+      }
     }
 
-    // Clear any active search first and remember the target so the next
-    // (recent) list load selects it — even if the list has not loaded yet.
-    commitActiveEditorField();
     pendingSelectRef.current = noteId;
+
     if (initialNoteIdRef.current !== null) {
       initialNoteIdRef.current = null;
       clearInitialNoteId();
     }
 
-    selectNote(noteId);
-    setNotice(null);
+    applySearchValue("");
+    applySelectedTags([]);
 
-    if (searchValueRef.current !== "") {
-      handleSearchChange("");
+    if (!notesRef.current.some((note) => note.id === target!.id)) {
+      const targetNote = target;
+      applyNotes((currentNotes) => sortNotes([targetNote, ...currentNotes]));
     }
 
+    applySelected(target);
+    setNotice(null);
+
+    if (viewModeRef.current === "preview") {
+      applyViewMode("split");
+    }
+
+    setPendingEditorFocusId(noteId);
     invalidateQueries();
     bumpRefresh();
   }
@@ -684,8 +1285,9 @@ export function MainWindow() {
     handleCreateNote();
   });
 
-  const parsedSearch = parseQuery(searchValue);
-  const activeFilter = parsedSearch.type !== "recent";
+  const hasActiveFilters = searchValue.trim() !== "" || selectedTags.length > 0;
+  const listLoading =
+    databaseStatus === "loading" && notes.length === 0 && !selectedNote;
   const formattedShortcut = formatShortcut(settings.shortcut);
   const shortcutError = shortcutStatus?.error?.trim() ?? "";
   const shortcutConfigured = shortcutStatus?.configured ?? settings.shortcut;
@@ -697,204 +1299,265 @@ export function MainWindow() {
       : databaseStatus === "loading"
         ? "loading"
         : "error";
-  const listEmptyMessage =
-    databaseStatus === "error" && notes.length === 0
-      ? "Notes couldn't be loaded."
-      : activeFilter
-        ? `No notes match “${searchValue.trim()}”.`
-        : "No notes yet.";
-  const listLoading = databaseStatus === "loading" && notes.length === 0;
   const editorTip =
     isDesktop && settings.shortcut
       ? `Tip: press ${formattedShortcut} anywhere to open Quick Search.`
       : null;
+  const quickSearchTitle = settings.shortcut
+    ? `Open Quick Search (${formattedShortcut})`
+    : "Open Quick Search";
+  const storageTitle = isDesktop
+    ? "Notes are stored in a local SQLite database."
+    : "Browser preview stores notes in localStorage.";
+  const listEmptyMessage =
+    listLoading
+      ? "Loading notes…"
+      : databaseStatus === "error" && notes.length === 0
+        ? "Notes couldn't be loaded."
+        : hasActiveFilters
+          ? selectedTags.length > 0 && searchValue.trim() !== ""
+            ? "No notes match your search and tags."
+            : selectedTags.length > 0
+              ? "No notes match the selected tags."
+              : `No notes match “${searchValue.trim()}”.`
+          : "No notes yet.";
 
-  function handleSearchInputChange(event: ChangeEvent<HTMLInputElement>) {
-    handleSearchChange(event.currentTarget.value);
-  }
+  const emptyMode: "error" | "loading" | "no-results" | "no-notes" | "no-selection" | null =
+    selectedNote
+      ? null
+      : databaseStatus === "error" && notes.length === 0
+        ? "error"
+        : listLoading
+          ? "loading"
+          : hasActiveFilters
+            ? "no-results"
+            : notes.length === 0
+              ? "no-notes"
+              : "no-selection";
+
+  const countLabel = `${notes.length} ${
+    notes.length === 1 ? "note" : "notes"
+  } shown`;
 
   return (
     <>
       <div
-        className="app-shell"
+        className={
+          sidebarCollapsed ? "app-shell sidebar-collapsed" : "app-shell"
+        }
         data-testid="app-shell"
+        data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
         inert={settingsOpen ? true : undefined}
         aria-hidden={settingsOpen ? true : undefined}
       >
-        <header className="app-header">
-          <div className="header-top">
-            <div className="brand">
-              <BrandMark size={42} className="brand-mark" />
-              <div className="brand-text">
-                <div className="brand-title-row">
-                  <h1>{appInfo?.name ?? "Quick Note"}</h1>
-                  {appInfo ? (
-                    <span className="app-version">v{appInfo.version}</span>
-                  ) : null}
-                </div>
-                <p className="brand-tagline">Small notes, quick to find.</p>
+        <div className="app-alerts">
+          {shortcutWarningVisible ? (
+            <div
+              className="alert alert-warning shortcut-warning"
+              role="alert"
+              data-testid="shortcut-warning"
+            >
+              <AlertIcon size={18} />
+              <div className="alert-body">
+                <p className="alert-title">Global shortcut unavailable</p>
+                <p className="alert-text">
+                  {shortcutConfigured
+                    ? `${formatShortcut(shortcutConfigured)} couldn't be registered. `
+                    : ""}
+                  {shortcutError} Open Quick Search from this window
+                  {isDesktop ? " or the tray" : ""} instead.
+                </p>
               </div>
-            </div>
-
-            <div className="header-actions">
               <button
                 type="button"
-                className="secondary-button"
-                onClick={() => {
-                  void handleOpenQuickSearch();
-                }}
-                title={
-                  settings.shortcut
-                    ? `Open Quick Search (${formattedShortcut})`
-                    : "Open Quick Search"
-                }
-                data-testid="open-quick-search"
-              >
-                <BoltIcon size={16} />
-                Quick search
-              </button>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={handleCreateNote}
-                data-testid="new-note"
-              >
-                <PlusIcon size={16} />
-                New note
-              </button>
-              <button
-                ref={settingsButtonRef}
-                type="button"
-                className="secondary-button"
+                className="secondary-button small"
                 onClick={openSettings}
-                aria-haspopup="dialog"
-                title="Open settings"
-                data-testid="open-settings"
+                data-testid="shortcut-warning-settings"
               >
-                <SlidersIcon size={16} />
-                Settings
+                Open Settings
               </button>
             </div>
-          </div>
+          ) : null}
 
-          <div className="search-row">
-            <div className="search-field">
-              <SearchIcon size={17} className="search-field-icon" />
+          {databaseStatus === "error" ? (
+            <div
+              className="alert alert-error"
+              role="alert"
+              data-testid="database-error"
+            >
+              <AlertIcon size={18} />
+              <div className="alert-body">
+                <p className="alert-title">
+                  Local storage ran into a problem.
+                </p>
+                <p className="alert-text">
+                  Your latest change may not be saved. Check that{" "}
+                  {isDesktop ? "the database" : "browser storage"} is
+                  available, then try again.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="secondary-button small"
+                onClick={handleRetryLoad}
+                data-testid="database-retry"
+              >
+                Retry
+              </button>
+            </div>
+          ) : null}
+
+          {notice ? (
+            <div
+              className={`alert ${
+                notice.tone === "error" ? "alert-error" : "alert-info"
+              } app-notice`}
+              role={notice.tone === "error" ? "alert" : "status"}
+              data-testid="app-notice"
+              data-tone={notice.tone}
+            >
+              {notice.tone === "error" ? (
+                <AlertIcon size={17} />
+              ) : (
+                <InfoIcon size={17} />
+              )}
+              <div className="alert-body">
+                <p className="alert-text">{notice.text}</p>
+              </div>
+              <button
+                type="button"
+                className="icon-button small"
+                aria-label="Dismiss message"
+                onClick={() => setNotice(null)}
+                data-testid="dismiss-notice"
+              >
+                <CloseIcon size={15} />
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <AppSidebar
+          appName={appInfo?.name ?? "Quick Note"}
+          appVersion={appInfo?.version ?? null}
+          totalCount={totalCount}
+          tagUsages={tagUsages}
+          selectedTags={selectedTags}
+          onToggleTag={handleToggleTag}
+          onAllNotes={handleAllNotes}
+          onCreateNote={handleCreateNote}
+          onOpenSettings={openSettings}
+          onOpenQuickSearch={() => {
+            void handleOpenQuickSearch();
+          }}
+          settingsButtonRef={settingsButtonRef}
+          quickSearchTitle={quickSearchTitle}
+          databaseStatus={databaseStatus}
+          storageLabel={storageLabel}
+          databaseLabel={databaseLabel}
+          storageTitle={storageTitle}
+        />
+
+        <section
+          className="note-column"
+          data-testid="note-column"
+          aria-label="Notes and search"
+        >
+          <div className="note-column-toolbar">
+            <button
+              ref={toggleSidebarRef}
+              type="button"
+              className="icon-button toolbar-icon-button"
+              onClick={handleToggleSidebar}
+              aria-expanded={!sidebarCollapsed}
+              aria-controls="app-sidebar"
+              aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              title={
+                sidebarCollapsed ? "Show sidebar" : "Hide sidebar"
+              }
+              data-testid="toggle-sidebar"
+            >
+              <SidebarIcon size={18} />
+            </button>
+
+            <div className="note-search-field">
+              <SearchIcon size={15} className="note-search-icon" />
               <input
                 ref={searchInputRef}
-                className="search-input"
+                className="note-search-input"
                 type="search"
                 aria-label="Search notes"
                 placeholder="Search notes or #tag"
                 value={searchValue}
                 onChange={handleSearchInputChange}
+                onKeyDown={handleSearchKeyDown}
                 autoComplete="off"
                 spellCheck={false}
                 data-testid="note-search"
               />
+              {searchValue ? (
+                <button
+                  type="button"
+                  className="note-search-clear"
+                  aria-label="Clear search"
+                  title="Clear search"
+                  onClick={handleClearSearchInput}
+                  data-testid="note-search-clear"
+                >
+                  <CloseIcon size={13} />
+                </button>
+              ) : null}
             </div>
+
             <span
-              className={`database-pill ${databaseStatus}`}
-              data-testid="database-status"
-              data-status={databaseStatus}
+              className="note-count"
               role="status"
               aria-live="polite"
-              title={
-                isDesktop
-                  ? "Notes are stored in a local SQLite database."
-                  : "Browser preview stores notes in localStorage."
-              }
+              aria-label={countLabel}
+              title={countLabel}
+              data-testid="note-count"
             >
-              <span className="status-dot" aria-hidden="true" />
-              {storageLabel}: {databaseLabel}
+              {notes.length}
             </span>
           </div>
-        </header>
 
-        {shortcutWarningVisible ? (
-          <div
-            className="alert alert-warning shortcut-warning"
-            role="alert"
-            data-testid="shortcut-warning"
-          >
-            <AlertIcon size={18} />
-            <div className="alert-body">
-              <p className="alert-title">Global shortcut unavailable</p>
-              <p className="alert-text">
-                {shortcutConfigured
-                  ? `${formatShortcut(shortcutConfigured)} couldn't be registered. `
-                  : ""}
-                {shortcutError} Open Quick Search from this window
-                {isDesktop ? " or the tray" : ""} instead.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="secondary-button small"
-              onClick={openSettings}
-              data-testid="shortcut-warning-settings"
+          {selectedTags.length > 0 ? (
+            <div
+              className="active-tag-filters"
+              role="region"
+              aria-label="Active tag filters (all must match)"
+              data-testid="active-tag-filters"
             >
-              Open Settings
-            </button>
-          </div>
-        ) : null}
-
-        {databaseStatus === "error" ? (
-          <div
-            className="alert alert-error"
-            role="alert"
-            data-testid="database-error"
-          >
-            <AlertIcon size={18} />
-            <div className="alert-body">
-              <p className="alert-title">Local storage ran into a problem.</p>
-              <p className="alert-text">
-                Your latest change may not be saved. Check that{" "}
-                {isDesktop ? "the database" : "browser storage"} is available,
-                then try again.
-              </p>
+              <span className="active-tag-filters-label">Filtering by</span>
+              <div className="active-tag-filters-list">
+                {selectedTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className="active-tag-filter"
+                    data-testid="active-tag-filter"
+                    data-tag={tag}
+                    aria-label={`Remove tag filter ${tag}`}
+                    title={`Remove tag filter #${tag}`}
+                    onClick={() => handleRemoveTagFilter(tag)}
+                  >
+                    <span className="active-tag-filter-name">#{tag}</span>
+                    <CloseIcon size={11} />
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="active-tag-filters-clear"
+                onClick={handleClearTagFilters}
+                title="Clear all tag filters"
+                data-testid="clear-tag-filters"
+              >
+                Clear
+              </button>
             </div>
-            <button
-              type="button"
-              className="secondary-button small"
-              onClick={handleRetryLoad}
-              data-testid="database-retry"
-            >
-              Retry
-            </button>
-          </div>
-        ) : null}
+          ) : null}
 
-        {notice ? (
-          <div
-            className={`alert ${
-              notice.tone === "error" ? "alert-error" : "alert-info"
-            } app-notice`}
-            role={notice.tone === "error" ? "alert" : "status"}
-            data-testid="app-notice"
-            data-tone={notice.tone}
-          >
-            {notice.tone === "error" ? (
-              <AlertIcon size={17} />
-            ) : (
-              <InfoIcon size={17} />
-            )}
-            <div className="alert-body">
-              <p className="alert-text">{notice.text}</p>
-            </div>
-            <button
-              type="button"
-              className="icon-button small"
-              aria-label="Dismiss message"
-              onClick={() => setNotice(null)}
-              data-testid="dismiss-notice"
-            >
-              <CloseIcon size={15} />
-            </button>
-          </div>
-        ) : null}
-
-        <section className="workspace" aria-label="Notes workspace">
           <NoteList
             notes={notes}
             selectedNoteId={selectedNoteId}
@@ -902,27 +1565,40 @@ export function MainWindow() {
             loading={listLoading}
             emptyMessage={listEmptyMessage}
           />
+        </section>
 
+        <main
+          className="workspace-pane"
+          data-testid="workspace-pane"
+          aria-label="Note workspace"
+        >
           {selectedNote ? (
-            <NoteEditor
+            <MarkdownWorkspace
               note={selectedNote}
               saveState={savePhase}
-              onUpdateNote={handleUpdateNote}
-              onSaveNote={handleSaveNote}
+              viewMode={viewMode}
+              suggestions={tagSuggestions}
+              autoFocus={pendingEditorFocusId === selectedNote.id}
+              onChangeViewMode={handleChangeViewMode}
+              onContentChange={handleContentChange}
+              onEditorBlur={handleEditorBlur}
+              onSaveShortcut={handleSaveShortcut}
+              onTagsChange={handleTagsChange}
+              onTagsBlur={handleTagsBlur}
               onDeleteNote={handleDeleteNote}
-              onSaveTags={handleSaveTags}
             />
-          ) : databaseStatus === "error" && notes.length === 0 ? (
+          ) : emptyMode === "error" ? (
             <EmptyState mode="error" onRetry={handleRetryLoad} />
-          ) : listLoading ? (
+          ) : emptyMode === "loading" ? (
             <EmptyState mode="loading" />
-          ) : activeFilter ? (
+          ) : emptyMode === "no-results" ? (
             <EmptyState
               mode="no-results"
               query={searchValue}
-              onClearSearch={handleClearSearch}
+              tags={selectedTags}
+              onClearSearch={handleEmptyClear}
             />
-          ) : notes.length === 0 ? (
+          ) : emptyMode === "no-notes" ? (
             <EmptyState
               mode="no-notes"
               onCreateNote={handleCreateNote}
@@ -931,7 +1607,7 @@ export function MainWindow() {
           ) : (
             <EmptyState mode="no-selection" onCreateNote={handleCreateNote} />
           )}
-        </section>
+        </main>
       </div>
 
       {settingsOpen ? <SettingsPanel onClose={closeSettings} /> : null}
