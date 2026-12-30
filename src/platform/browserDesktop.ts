@@ -23,10 +23,10 @@ export const NOTE_PREVIEW_WINDOW_NAME = "quick-note-preview";
 
 const QUICK_SEARCH_WIDTH = 560;
 const QUICK_SEARCH_HEIGHT = 420;
-const PREVIEW_WIDTH = 600;
-const PREVIEW_HEIGHT = 680;
-const MAIN_WIDTH = 960;
-const MAIN_HEIGHT = 660;
+const PREVIEW_WIDTH = 660;
+const PREVIEW_HEIGHT = 720;
+const MAIN_WIDTH = 1200;
+const MAIN_HEIGHT = 760;
 
 let quickSearchPopup: Window | null = null;
 

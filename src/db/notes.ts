@@ -4,6 +4,7 @@ import { replaceNoteTags } from "./tags";
 import type { ParsedQuery } from "../search/parseQuery";
 import { containsPattern } from "../search/like";
 import { rowsToNotes, type NoteRow } from "./transform";
+import type { TagUsage } from "../tags/tagTree";
 
 async function selectNotes(
   whereClause = "",
@@ -42,34 +43,79 @@ export async function getNoteById(noteId: string): Promise<Note | null> {
   return notes[0] ?? null;
 }
 
-export function searchNotes(query: ParsedQuery): Promise<Note[]> {
-  switch (query.type) {
-    case "recent":
-      return listNotes();
-
-    case "tag":
-      return selectNotes(
-        `
-        WHERE EXISTS (
-          SELECT 1
-          FROM note_tags AS search_nt
-          INNER JOIN tags AS search_t ON search_t.id = search_nt.tag_id
-          WHERE search_nt.note_id = n.id
-            AND search_t.name = $1
+/**
+ * A tag filter matches the tag itself and nested tags (`work` matches
+ * `work/urgent` but not `workout`). The same placeholder is intentionally
+ * reused inside the subquery; SQLite binds numbered parameters once.
+ */
+function tagExistsCondition(placeholder: string): string {
+  return `
+    EXISTS (
+      SELECT 1
+      FROM note_tags AS filter_nt
+      INNER JOIN tags AS filter_t ON filter_t.id = filter_nt.tag_id
+      WHERE filter_nt.note_id = n.id
+        AND (
+          filter_t.name = ${placeholder}
+          OR substr(filter_t.name, 1, length(${placeholder}) + 1) = ${placeholder} || '/'
         )
-        `,
-        [query.value],
-      );
+    )
+  `;
+}
 
-    case "text":
-      return selectNotes(
-        `
-        WHERE n.title LIKE $1 ESCAPE '!'
-           OR n.content LIKE $1 ESCAPE '!'
-        `,
-        [containsPattern(query.value)],
-      );
+export async function searchNotes(
+  query: ParsedQuery,
+  tagFilters: string[] = [],
+): Promise<Note[]> {
+  const conditions: string[] = [];
+  const values: unknown[] = [];
+  let parameterIndex = 1;
+
+  const nextPlaceholder = () => `$${parameterIndex++}`;
+
+  if (query.type === "tag") {
+    const placeholder = nextPlaceholder();
+    conditions.push(tagExistsCondition(placeholder));
+    values.push(query.value);
+  } else if (query.type === "text") {
+    const placeholder = nextPlaceholder();
+    conditions.push(
+      `(n.title LIKE ${placeholder} ESCAPE '!' OR n.content LIKE ${placeholder} ESCAPE '!')`,
+    );
+    values.push(containsPattern(query.value));
   }
+
+  for (const filter of tagFilters) {
+    const normalizedFilter = filter.trim().toLowerCase();
+
+    if (!normalizedFilter) {
+      continue;
+    }
+
+    const placeholder = nextPlaceholder();
+    conditions.push(tagExistsCondition(placeholder));
+    values.push(normalizedFilter);
+  }
+
+  const whereClause =
+    conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  return selectNotes(whereClause, values);
+}
+
+export async function listTagUsages(): Promise<TagUsage[]> {
+  const db = await getDatabase();
+
+  const rows = await db.select<Array<{ note_id: string; name: string }>>(
+    `
+    SELECT nt.note_id AS note_id, t.name AS name
+    FROM note_tags AS nt
+    INNER JOIN tags AS t ON t.id = nt.tag_id
+    ORDER BY t.name ASC, nt.note_id ASC
+    `,
+  );
+
+  return rows.map((row) => ({ noteId: row.note_id, tag: row.name }));
 }
 
 export async function insertNote(note: Note): Promise<void> {
@@ -82,6 +128,10 @@ export async function insertNote(note: Note): Promise<void> {
     `,
     [note.id, note.title, note.content, note.createdAt, note.updatedAt],
   );
+
+  if (note.tags.length > 0) {
+    await replaceNoteTags(note.id, note.tags);
+  }
 }
 
 export async function updateNote(note: Note): Promise<void> {

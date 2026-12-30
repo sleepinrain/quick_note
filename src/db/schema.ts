@@ -1,3 +1,13 @@
+/**
+ * Current data/schema generation.
+ *
+ * v1: notes + tags + note_tags, plain content with a separate title column.
+ * v2: title becomes a value derived from Markdown content (migrated from the
+ *     old title column), tags stay independent in note_tags; app_meta tracks
+ *     the migration version so read-only windows wait for it.
+ */
+export const CURRENT_SCHEMA_VERSION = 2;
+
 export const DATABASE_SCHEMA = [
   `
   CREATE TABLE IF NOT EXISTS notes (
@@ -31,5 +41,11 @@ export const DATABASE_SCHEMA = [
   `
   CREATE INDEX IF NOT EXISTS idx_note_tags_tag_id
   ON note_tags(tag_id)
+  `,
+  `
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )
   `,
 ];
