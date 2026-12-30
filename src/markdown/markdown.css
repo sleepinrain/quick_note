@@ -1,0 +1,1116 @@
+/* ==========================================================================
+   Quick Note v0.2 — Markdown editor (CodeMirror 6) + rendered preview
+   Owned by the Markdown components; imported from MarkdownEditor.tsx and
+   MarkdownPreview.tsx. Colors come from the shared App.css theme variables
+   (light / dark / system via html[data-theme]) with local fallbacks so the
+   components also render correctly in isolation.
+   ========================================================================== */
+
+.markdown-editor,
+.markdown-preview {
+  --md-bg: var(--field-bg, #fffefb);
+  --md-surface: var(--surface, #fffdf8);
+  --md-surface-muted: var(--surface-muted, #f7f2e8);
+  --md-surface-hover: var(--surface-hover, #f1eadc);
+  --md-text: var(--text, #1b2a2b);
+  --md-text-secondary: var(--text-secondary, #3b5052);
+  --md-muted: var(--muted, #536768);
+  --md-border: var(--border, #e0d8c7);
+  --md-border-subtle: var(--border-subtle, #ece5d8);
+  --md-border-strong: var(--border-strong, #92856d);
+  --md-accent: var(--accent, #286a67);
+  --md-accent-strong: var(--accent-strong, #1e5552);
+  --md-accent-soft: var(--accent-soft, #deece7);
+  --md-accent-soft-strong: var(--accent-soft-strong, #c9e2dc);
+  --md-accent-border: var(--accent-border, #b9d8d1);
+  --md-terracotta: var(--terracotta, #9c4730);
+  --md-danger: var(--danger, #9c372b);
+  --md-warning: var(--warning, #7c4a0e);
+  --md-focus: var(--focus, #2c6e6b);
+  --md-focus-ring: var(--focus-ring, rgba(44, 110, 107, 0.24));
+
+  --md-code-bg: var(--surface-muted, #f7f2e8);
+  --md-code-border: var(--border-subtle, #ece5d8);
+  --md-code-text: var(--text, #1b2a2b);
+  --md-selection: var(--accent-soft-strong, #c9e2dc);
+  --md-selection-match: rgba(44, 110, 107, 0.16);
+  --md-search-match: rgba(240, 164, 134, 0.34);
+  --md-search-match-selected: rgba(240, 164, 134, 0.58);
+  --md-shadow: var(--shadow-sm, 0 1px 2px rgba(27, 42, 43, 0.05), 0 6px 18px rgba(27, 42, 43, 0.06));
+
+  --md-sans: var(
+    --font-sans,
+    "Inter",
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    "Helvetica Neue",
+    Arial,
+    sans-serif
+  );
+  --md-serif: var(
+    --font-display,
+    "Iowan Old Style",
+    "Palatino Linotype",
+    "Book Antiqua",
+    Palatino,
+    Georgia,
+    "Times New Roman",
+    serif
+  );
+  --md-mono: var(
+    --font-mono,
+    ui-monospace,
+    "Cascadia Code",
+    "SFMono-Regular",
+    Consolas,
+    "Liberation Mono",
+    monospace
+  );
+  --md-radius: var(--radius-md, 12px);
+
+  box-sizing: border-box;
+  color: var(--md-text);
+  font-family: var(--md-sans);
+  font-size: 14.5px;
+  line-height: 1.68;
+}
+
+.markdown-editor *,
+.markdown-editor *::before,
+.markdown-editor *::after,
+.markdown-preview *,
+.markdown-preview *::before,
+.markdown-preview *::after {
+  box-sizing: border-box;
+}
+
+/* Dark theme selection / search-mark tuning (the base palette switches via
+   App.css; these translucent values read better on deep teal surfaces). */
+:root[data-theme="dark"] .markdown-editor,
+:root[data-theme="dark"] .markdown-preview {
+  --md-selection: rgba(127, 211, 199, 0.26);
+  --md-selection-match: rgba(240, 164, 134, 0.16);
+  --md-search-match: rgba(240, 164, 134, 0.3);
+  --md-search-match-selected: rgba(240, 164, 134, 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .markdown-editor,
+  :root[data-theme="system"] .markdown-preview {
+    --md-selection: rgba(127, 211, 199, 0.26);
+    --md-selection-match: rgba(240, 164, 134, 0.16);
+    --md-search-match: rgba(240, 164, 134, 0.3);
+    --md-search-match-selected: rgba(240, 164, 134, 0.55);
+  }
+}
+
+/* ==========================================================================
+   Editor shell
+   ========================================================================== */
+
+.markdown-editor {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--md-bg);
+  border: 1px solid var(--md-border);
+  border-radius: var(--md-radius);
+  box-shadow: var(--md-shadow);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.markdown-editor:focus-within {
+  border-color: var(--md-accent-border);
+  box-shadow:
+    0 0 0 3px var(--md-focus-ring),
+    var(--md-shadow);
+}
+
+/* --- Toolbar ------------------------------------------------------------- */
+
+.md-toolbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 0;
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 6px 8px;
+  background: var(--md-surface-muted);
+  border-bottom: 1px solid var(--md-border-subtle);
+  user-select: none;
+}
+
+.md-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 4px;
+}
+
+.md-toolbar-group + .md-toolbar-group {
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--md-border-subtle);
+}
+
+.md-toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--md-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease,
+    transform 90ms ease;
+}
+
+.md-toolbar-button:hover {
+  background: var(--md-surface-hover);
+  border-color: var(--md-border-subtle);
+  color: var(--md-text);
+}
+
+.md-toolbar-button:active {
+  background: var(--md-accent-soft);
+  border-color: var(--md-accent-border);
+  color: var(--md-accent-strong);
+  transform: translateY(0.5px);
+}
+
+.md-toolbar-button:focus-visible {
+  outline: 2px solid var(--md-focus);
+  outline-offset: 1px;
+  background: var(--md-surface);
+  color: var(--md-text);
+}
+
+.md-toolbar-icon {
+  display: block;
+  width: 17px;
+  height: 17px;
+}
+
+.md-toolbar-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--md-sans);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.md-toolbar-glyph-heading {
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+}
+
+.md-toolbar-glyph-bold {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.md-toolbar-glyph-italic {
+  font-family: var(--md-serif);
+  font-size: 16px;
+  font-style: italic;
+  font-weight: 600;
+}
+
+.md-toolbar-glyph-strike {
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+/* --- CodeMirror surface -------------------------------------------------- */
+
+.markdown-editor-surface {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--md-bg);
+}
+
+.markdown-editor .cm-editor {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+  color: var(--md-text);
+  font-family: var(--md-sans);
+  font-size: 14.5px;
+  line-height: 1.7;
+  outline: none;
+}
+
+.markdown-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.markdown-editor .cm-scroller {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  font-family: inherit;
+  line-height: inherit;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar, rgba(59, 80, 82, 0.34)) transparent;
+}
+
+.markdown-editor .cm-content {
+  padding: 18px 20px 30px;
+  color: var(--md-text);
+  caret-color: var(--md-accent);
+  font-family: inherit;
+  outline: none !important;
+}
+
+.markdown-editor .cm-content:focus,
+.markdown-editor .cm-content:focus-visible {
+  outline: none !important;
+}
+
+.markdown-editor .cm-line {
+  padding: 0 2px;
+}
+
+.markdown-editor .cm-lineWrapping {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdown-editor .cm-placeholder {
+  color: var(--md-muted);
+  font-style: normal;
+  opacity: 0.82;
+  pointer-events: none;
+}
+
+.markdown-editor .cm-cursor,
+.markdown-editor .cm-dropCursor {
+  border-left: 2px solid var(--md-accent) !important;
+  margin-left: -1px;
+}
+
+.markdown-editor .cm-selectionBackground,
+.markdown-editor .cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.markdown-editor .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--md-selection) !important;
+}
+
+.markdown-editor .cm-selectionMatch {
+  background: var(--md-selection-match) !important;
+  border-radius: 2px;
+}
+
+.markdown-editor .cm-searchMatch {
+  background: var(--md-search-match) !important;
+  border-radius: 2px;
+  box-shadow: inset 0 -1px 0 var(--md-terracotta);
+}
+
+.markdown-editor .cm-searchMatch.cm-searchMatch-selected {
+  background: var(--md-search-match-selected) !important;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--md-terracotta);
+}
+
+/* --- Search panel (Mod-f) ------------------------------------------------ */
+
+.markdown-editor .cm-panels {
+  background: var(--md-surface-muted);
+  color: var(--md-text);
+  font-family: var(--md-sans);
+}
+
+.markdown-editor .cm-panels-top {
+  border-bottom: 1px solid var(--md-border-subtle);
+}
+
+.markdown-editor .cm-panel.cm-search {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  padding: 8px 36px 8px 10px;
+  background: transparent;
+  font-family: var(--md-sans);
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+.markdown-editor .cm-panel.cm-search input,
+.markdown-editor .cm-panel.cm-search button,
+.markdown-editor .cm-panel.cm-search label {
+  margin: 0;
+  font-family: inherit;
+}
+
+.markdown-editor .cm-panel.cm-search .cm-textfield {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--md-border);
+  border-radius: 7px;
+  background: var(--md-bg);
+  color: var(--md-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.markdown-editor .cm-panel.cm-search .cm-textfield:focus {
+  border-color: var(--md-accent);
+  box-shadow: 0 0 0 2px var(--md-focus-ring);
+}
+
+.markdown-editor .cm-panel.cm-search .cm-textfield::placeholder {
+  color: var(--md-muted);
+}
+
+.markdown-editor .cm-panel.cm-search .cm-button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--md-border);
+  border-radius: 7px;
+  background: var(--md-surface);
+  background-image: none;
+  color: var(--md-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.markdown-editor .cm-panel.cm-search .cm-button:hover {
+  background: var(--md-surface-hover);
+  color: var(--md-text);
+}
+
+.markdown-editor .cm-panel.cm-search .cm-button:active {
+  background: var(--md-accent-soft);
+  border-color: var(--md-accent-border);
+  color: var(--md-accent-strong);
+}
+
+.markdown-editor .cm-panel.cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--md-text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.markdown-editor .cm-panel.cm-search label input[type="checkbox"] {
+  accent-color: var(--accent-fill, #2c6e6b);
+  margin: 0 2px 0 0;
+}
+
+.markdown-editor .cm-panel.cm-search [name="close"] {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--md-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.markdown-editor .cm-panel.cm-search [name="close"]:hover {
+  background: var(--md-surface-hover);
+  border-color: var(--md-border-subtle);
+  color: var(--md-text);
+}
+
+/* ==========================================================================
+   Preview shell
+   ========================================================================== */
+
+.markdown-preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 22px 24px 38px;
+  background: var(--md-bg);
+  border: 1px solid var(--md-border);
+  border-radius: var(--md-radius);
+  box-shadow: var(--md-shadow);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar, rgba(59, 80, 82, 0.34)) transparent;
+  scroll-behavior: smooth;
+}
+
+.markdown-preview[data-empty="true"] {
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.markdown-preview-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 160px;
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--md-muted);
+  user-select: none;
+}
+
+.markdown-preview-empty-icon {
+  color: var(--md-muted);
+  opacity: 0.5;
+}
+
+.markdown-preview-empty p {
+  margin: 0;
+  color: var(--md-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
+}
+
+/* ==========================================================================
+   Rendered Markdown
+   ========================================================================== */
+
+.markdown-body {
+  --md-check-bg: var(--accent-fill, #2c6e6b);
+  --md-check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.4 8.5l3 3 6.2-7' fill='none' stroke='%23fffdf8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  color: var(--md-text);
+  font-family: var(--md-sans);
+  font-size: 14.5px;
+  line-height: 1.72;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme="dark"] .markdown-body {
+  --md-check-bg: var(--accent-fill, #7fd3c7);
+  --md-check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.4 8.5l3 3 6.2-7' fill='none' stroke='%2306201e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .markdown-body {
+    --md-check-bg: var(--accent-fill, #7fd3c7);
+    --md-check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.4 8.5l3 3 6.2-7' fill='none' stroke='%2306201e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* --- Headings ------------------------------------------------------------ */
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  margin: 1.35em 0 0.5em;
+  color: var(--md-text);
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: -0.012em;
+  scroll-margin-top: 16px;
+}
+
+.markdown-body h1 {
+  padding-bottom: 0.34em;
+  border-bottom: 1px solid var(--md-border-subtle);
+  font-family: var(--md-serif);
+  font-size: 1.78em;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.markdown-body h2 {
+  padding-bottom: 0.26em;
+  border-bottom: 1px solid var(--md-border-subtle);
+  font-family: var(--md-serif);
+  font-size: 1.4em;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+}
+
+.markdown-body h3 {
+  font-size: 1.16em;
+  font-weight: 700;
+}
+
+.markdown-body h4 {
+  font-size: 1.04em;
+  font-weight: 700;
+}
+
+.markdown-body h5 {
+  color: var(--md-text-secondary);
+  font-size: 0.95em;
+  font-weight: 700;
+}
+
+.markdown-body h6 {
+  color: var(--md-muted);
+  font-size: 0.88em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* --- Text ---------------------------------------------------------------- */
+
+.markdown-body p {
+  margin: 0 0 0.85em;
+}
+
+.markdown-body strong,
+.markdown-body b {
+  color: var(--md-text);
+  font-weight: 700;
+}
+
+.markdown-body em,
+.markdown-body i {
+  font-style: italic;
+}
+
+.markdown-body s,
+.markdown-body del {
+  color: var(--md-muted);
+  text-decoration-thickness: 1.5px;
+}
+
+.markdown-body a {
+  color: var(--md-accent-strong);
+  text-decoration: underline;
+  text-decoration-color: var(--md-accent-border);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2.5px;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+  transition:
+    color 110ms ease,
+    text-decoration-color 110ms ease,
+    background-color 110ms ease;
+}
+
+.markdown-body a:hover {
+  color: var(--md-terracotta);
+  text-decoration-color: var(--md-terracotta);
+  background: var(--md-surface-muted);
+}
+
+.markdown-body a:focus-visible {
+  outline: 2px solid var(--md-focus);
+  outline-offset: 2px;
+}
+
+.markdown-body mark {
+  padding: 0.05em 0.25em;
+  border-radius: 3px;
+  background: var(--warning-soft, #fbefd5);
+  color: var(--md-text);
+}
+
+.markdown-body abbr[title] {
+  text-decoration: underline dotted;
+  cursor: help;
+}
+
+.markdown-body sup,
+.markdown-body sub {
+  font-size: 0.76em;
+  line-height: 0;
+}
+
+/* --- Lists --------------------------------------------------------------- */
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0 0 0.9em;
+  padding-left: 1.5em;
+}
+
+.markdown-body ul {
+  list-style: disc;
+}
+
+.markdown-body ol {
+  list-style: decimal;
+}
+
+.markdown-body li {
+  margin: 0.22em 0;
+  padding-left: 0.15em;
+}
+
+.markdown-body li > p {
+  margin: 0.35em 0;
+}
+
+.markdown-body li > ul,
+.markdown-body li > ol {
+  margin: 0.25em 0 0.15em;
+  padding-left: 1.3em;
+}
+
+.markdown-body ul ul {
+  list-style: circle;
+}
+
+.markdown-body ul ul ul {
+  list-style: square;
+}
+
+.markdown-body li::marker {
+  color: var(--md-terracotta);
+  font-weight: 600;
+}
+
+.markdown-body ol > li::marker {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+/* --- Task lists (read-only checkboxes) ----------------------------------- */
+
+.markdown-body ul.contains-task-list {
+  padding-left: 0.15em;
+  list-style: none;
+}
+
+.markdown-body li.task-list-item {
+  padding-left: 0;
+  list-style: none;
+}
+
+.markdown-body .task-list-item-checkbox {
+  display: inline-block;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0 7px 0 0;
+  padding: 0;
+  border: 1.5px solid var(--md-border-strong);
+  border-radius: 4.5px;
+  background-color: var(--md-surface);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  vertical-align: -2.5px;
+  opacity: 1;
+  cursor: default;
+  pointer-events: none;
+  box-shadow: none;
+}
+
+.markdown-body .task-list-item-checkbox:checked {
+  border-color: var(--md-check-bg);
+  background-color: var(--md-check-bg);
+  background-image: var(--md-check-mark);
+}
+
+.markdown-body li.task-list-item > .task-list-item-checkbox {
+  flex: none;
+}
+
+.markdown-body li.task-list-item ul,
+.markdown-body li.task-list-item ol {
+  margin-top: 0.3em;
+  padding-left: 1.55em;
+}
+
+/* --- Blockquotes --------------------------------------------------------- */
+
+.markdown-body blockquote {
+  margin: 0 0 1em;
+  padding: 9px 14px 9px 15px;
+  border-left: 3px solid var(--md-accent);
+  border-radius: 0 9px 9px 0;
+  background: var(--md-surface-muted);
+  color: var(--md-text-secondary);
+}
+
+.markdown-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body blockquote p {
+  margin-bottom: 0.55em;
+}
+
+.markdown-body blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body blockquote blockquote {
+  margin: 0.6em 0 0;
+  border-left-color: var(--md-terracotta);
+  background: transparent;
+}
+
+/* --- Code ---------------------------------------------------------------- */
+
+.markdown-body code,
+.markdown-body kbd,
+.markdown-body samp {
+  font-family: var(--md-mono);
+  font-size: 0.88em;
+  font-variant-ligatures: none;
+}
+
+.markdown-body :not(pre) > code {
+  padding: 0.14em 0.4em;
+  border: 1px solid var(--md-code-border);
+  border-radius: 5px;
+  background: var(--md-code-bg);
+  color: var(--md-terracotta);
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body pre {
+  max-width: 100%;
+  margin: 0 0 1em;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--md-code-border);
+  border-radius: 10px;
+  background: var(--md-code-bg);
+  color: var(--md-code-text);
+  font-size: 12.8px;
+  line-height: 1.6;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar, rgba(59, 80, 82, 0.34)) transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.markdown-body pre code {
+  display: block;
+  min-width: max-content;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--md-mono);
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  font-variant-ligatures: none;
+}
+
+/* highlight.js token colors mapped onto the shared warm/teal palette */
+
+.markdown-body .hljs-comment,
+.markdown-body .hljs-quote {
+  color: var(--md-muted);
+  font-style: italic;
+}
+
+.markdown-body .hljs-keyword,
+.markdown-body .hljs-selector-tag,
+.markdown-body .hljs-literal,
+.markdown-body .hljs-doctag,
+.markdown-body .hljs-name {
+  color: var(--md-terracotta);
+  font-weight: 600;
+}
+
+.markdown-body .hljs-string,
+.markdown-body .hljs-regexp,
+.markdown-body .hljs-addition,
+.markdown-body .hljs-attribute,
+.markdown-body .hljs-meta .hljs-string {
+  color: var(--md-accent-strong);
+}
+
+.markdown-body .hljs-number,
+.markdown-body .hljs-symbol,
+.markdown-body .hljs-bullet,
+.markdown-body .hljs-link {
+  color: var(--md-warning);
+}
+
+.markdown-body .hljs-title,
+.markdown-body .hljs-title.function_,
+.markdown-body .hljs-title.class_,
+.markdown-body .hljs-section {
+  color: var(--md-accent);
+  font-weight: 600;
+}
+
+.markdown-body .hljs-built_in,
+.markdown-body .hljs-type {
+  color: var(--md-terracotta);
+}
+
+.markdown-body .hljs-attr,
+.markdown-body .hljs-variable,
+.markdown-body .hljs-template-variable,
+.markdown-body .hljs-params,
+.markdown-body .hljs-property {
+  color: var(--md-text-secondary);
+}
+
+.markdown-body .hljs-meta,
+.markdown-body .hljs-meta .hljs-keyword {
+  color: var(--md-muted);
+}
+
+.markdown-body .hljs-tag,
+.markdown-body .hljs-selector-id,
+.markdown-body .hljs-selector-class {
+  color: var(--md-accent);
+}
+
+.markdown-body .hljs-deletion {
+  color: var(--md-danger);
+}
+
+.markdown-body .hljs-emphasis {
+  font-style: italic;
+}
+
+.markdown-body .hljs-strong {
+  font-weight: 700;
+}
+
+/* --- Tables -------------------------------------------------------------- */
+
+.markdown-body .md-table-scroll {
+  max-width: 100%;
+  margin: 0 0 1em;
+  overflow-x: auto;
+  border: 1px solid var(--md-border);
+  border-radius: 10px;
+  background: var(--md-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar, rgba(59, 80, 82, 0.34)) transparent;
+}
+
+.markdown-body table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.markdown-body th,
+.markdown-body td {
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.markdown-body thead th {
+  border-bottom: 1px solid var(--md-border);
+  background: var(--md-surface-muted);
+  color: var(--md-text-secondary);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.markdown-body tbody tr + tr td {
+  border-top: 1px solid var(--md-border-subtle);
+}
+
+.markdown-body tbody tr:hover td {
+  background: var(--md-surface-muted);
+}
+
+.markdown-body .md-align-left {
+  text-align: left;
+}
+
+.markdown-body .md-align-center {
+  text-align: center;
+}
+
+.markdown-body .md-align-right {
+  text-align: right;
+}
+
+/* --- Media & separators -------------------------------------------------- */
+
+.markdown-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.6em auto 1em;
+  border: 1px solid var(--md-border-subtle);
+  border-radius: 10px;
+  background: var(--md-surface-muted);
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(27, 42, 43, 0.05));
+}
+
+.markdown-body hr {
+  height: 1px;
+  margin: 1.7em 0;
+  border: 0;
+  background: var(--md-border);
+}
+
+/* ==========================================================================
+   Responsive adjustments (split pane gets narrow around 1000–1180px)
+   ========================================================================== */
+
+@media (max-width: 1180px) {
+  .md-toolbar {
+    gap: 2px 0;
+    padding: 5px 6px;
+  }
+
+  .md-toolbar-group {
+    padding: 0 2px;
+  }
+
+  .md-toolbar-group + .md-toolbar-group {
+    margin-left: 0;
+    padding-left: 4px;
+  }
+
+  .md-toolbar-button {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+  }
+
+  .markdown-editor .cm-content {
+    padding: 15px 16px 26px;
+  }
+
+  .markdown-preview {
+    padding: 16px 16px 28px;
+  }
+
+  .markdown-body {
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 1040px) {
+  .md-toolbar-button {
+    width: 25px;
+    height: 25px;
+  }
+
+  .md-toolbar-icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .markdown-editor .cm-content {
+    padding: 14px 13px 24px;
+    font-size: 14px;
+  }
+
+  .markdown-editor .cm-editor {
+    font-size: 14px;
+  }
+
+  .markdown-preview {
+    padding: 14px 14px 26px;
+  }
+
+  .markdown-body h1 {
+    font-size: 1.58em;
+  }
+
+  .markdown-body h2 {
+    font-size: 1.3em;
+  }
+
+  .markdown-body pre {
+    padding: 10px 12px;
+    font-size: 12.2px;
+  }
+}
+
+/* ==========================================================================
+   Reduced motion / high contrast niceties
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .markdown-editor,
+  .markdown-editor *,
+  .markdown-preview,
+  .markdown-preview * {
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
