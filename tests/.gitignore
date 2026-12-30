@@ -2,3 +2,5 @@
 test-results/
 # Playwright HTML report
 playwright-report/
+# Verification screenshots captured from the E2E suite runs
+screenshots/

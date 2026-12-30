@@ -2,6 +2,8 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { Note } from "../../src/types/note";
 
 export const NOTES_STORAGE_KEY = "quick-note.notes.v1";
+export const SCHEMA_VERSION_KEY = "quick-note.notes.schema-version";
+export const CURRENT_SCHEMA_VERSION = "2";
 export const SETTINGS_STORAGE_KEY = "quick-note.settings.v1";
 export const DEFAULT_SHORTCUT = "Ctrl+Alt+Space";
 
@@ -17,22 +19,22 @@ export function minutesAgo(minutes: number, now: number = Date.now()): string {
   return new Date(now - minutes * 60_000).toISOString();
 }
 
-type NoteInput = Pick<Note, "id" | "title"> &
-  Partial<Omit<Note, "id" | "title">>;
+type NoteInput = Pick<Note, "id" | "title" | "content"> &
+  Partial<Omit<Note, "id" | "title" | "content">>;
 
-/** Build a note whose default timestamps are relative to "now". */
+/** Build a v0.2 Markdown note whose default timestamps are relative to "now". */
 export function makeNote(input: NoteInput, now: number = Date.now()): Note {
   return {
     id: input.id,
     title: input.title,
-    content: input.content ?? "",
+    content: input.content,
     tags: input.tags ?? [],
     createdAt: input.createdAt ?? minutesAgo(60, now),
     updatedAt: input.updatedAt ?? minutesAgo(1, now),
   };
 }
 
-/** Deterministic seed data, ordered from newest to oldest. */
+/** Deterministic v0.2 seed data, ordered from newest to oldest. */
 export function makeStandardNotes(): Note[] {
   const now = Date.now();
 
@@ -41,7 +43,8 @@ export function makeStandardNotes(): Note[] {
       {
         id: "note-plan",
         title: "Project plan",
-        content: "Alpha beta\nSecond line\nMilk and honey",
+        content:
+          "# Project plan\n\nAlpha **beta**\nSecond line\nMilk and honey",
         tags: ["work", "ideas"],
         createdAt: minutesAgo(30, now),
         updatedAt: minutesAgo(1, now),
@@ -52,7 +55,7 @@ export function makeStandardNotes(): Note[] {
       {
         id: "note-shopping",
         title: "Shopping list",
-        content: "Milk, eggs and bread",
+        content: "# Shopping list\n\nMilk, eggs and bread",
         tags: ["personal", "todo"],
         createdAt: minutesAgo(40, now),
         updatedAt: minutesAgo(2, now),
@@ -63,7 +66,7 @@ export function makeStandardNotes(): Note[] {
       {
         id: "note-reading",
         title: "读书笔记",
-        content: "今天读完了一本书，记录几个想法。",
+        content: "# 读书笔记\n\n今天读完了一本书，记录几个想法。",
         tags: ["reading", "生活"],
         createdAt: minutesAgo(50, now),
         updatedAt: minutesAgo(3, now),
@@ -74,7 +77,7 @@ export function makeStandardNotes(): Note[] {
       {
         id: "note-workout",
         title: "Workout log",
-        content: "Ran five kilometers before breakfast.",
+        content: "# Workout log\n\nRan five kilometers before breakfast.",
         tags: ["workout"],
         createdAt: minutesAgo(60, now),
         updatedAt: minutesAgo(4, now),
@@ -92,17 +95,222 @@ export const STANDARD_NOTE_IDS = [
 ];
 
 /**
- * Seed the browser-fallback store once per context. The init script only fills
- * localStorage when the key is absent, so reloads and edits are never clobbered.
+ * Tag-tree fixture: nested tags, a parent/child overlap on the same note and
+ * a `workout` tag that must never match the `work` filter.
+ *
+ * Tree: work(3) -> projects(1), urgent(2); ideas(2); personal(1); workout(1).
+ */
+export function makeTagNotes(): Note[] {
+  const now = Date.now();
+
+  return [
+    makeNote(
+      {
+        id: "tag-plan",
+        title: "Work plan",
+        content: "# Work plan\n\nPlan the quarter.",
+        tags: ["work", "work/urgent", "ideas"],
+        createdAt: minutesAgo(30, now),
+        updatedAt: minutesAgo(1, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "tag-urgent",
+        title: "Urgent fix",
+        content: "# Urgent fix\n\nShip the fix today.",
+        tags: ["work/urgent"],
+        createdAt: minutesAgo(40, now),
+        updatedAt: minutesAgo(2, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "tag-projects",
+        title: "Project ideas",
+        content: "# Project ideas\n\nCollect ideas for Q2.",
+        tags: ["work/projects", "ideas"],
+        createdAt: minutesAgo(50, now),
+        updatedAt: minutesAgo(3, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "tag-personal",
+        title: "Personal note",
+        content: "# Personal note\n\nBuy groceries.",
+        tags: ["personal"],
+        createdAt: minutesAgo(60, now),
+        updatedAt: minutesAgo(4, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "tag-workout",
+        title: "Workout log",
+        content: "# Workout log\n\nRun five kilometers.",
+        tags: ["workout"],
+        createdAt: minutesAgo(70, now),
+        updatedAt: minutesAgo(5, now),
+      },
+      now,
+    ),
+  ];
+}
+
+export const TAG_NOTE_IDS = [
+  "tag-plan",
+  "tag-urgent",
+  "tag-projects",
+  "tag-personal",
+  "tag-workout",
+];
+
+/** A Markdown-heavy note used by preview rendering tests. */
+export function makeRichNote(): Note {
+  const now = Date.now();
+  const content = [
+    "# Rich note",
+    "",
+    "A **bold** line with *italic* and `inline code`.",
+    "",
+    "## Details",
+    "",
+    "- [x] done task",
+    "- [ ] open task",
+    "",
+    "| Name | Align |",
+    "| --- | :---: |",
+    "| A | 1 |",
+    "",
+    "```js",
+    "const answer = 42;",
+    "```",
+    "",
+    "> A quote",
+    "",
+    "---",
+    "",
+    "[External](https://example.com/docs)",
+  ].join("\n");
+
+  return makeNote(
+    {
+      id: "note-rich",
+      title: "Rich note",
+      content,
+      tags: ["docs", "markdown"],
+      createdAt: minutesAgo(35, now),
+      updatedAt: minutesAgo(5, now),
+    },
+    now,
+  );
+}
+
+/** Legacy v0.1 notes: plain title + plain content, no Markdown H1 yet. */
+export function makeLegacyNotes(): Note[] {
+  const now = Date.now();
+
+  return [
+    makeNote(
+      {
+        id: "legacy-plan",
+        title: "Legacy plan",
+        content: "Body line\nSecond line",
+        tags: ["legacy", "中文"],
+        createdAt: minutesAgo(30, now),
+        updatedAt: minutesAgo(2, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "legacy-empty",
+        title: "Only title",
+        content: "",
+        tags: ["archive"],
+        createdAt: minutesAgo(40, now),
+        updatedAt: minutesAgo(3, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "legacy-same",
+        title: "2",
+        content: "2",
+        tags: [],
+        createdAt: minutesAgo(50, now),
+        updatedAt: minutesAgo(4, now),
+      },
+      now,
+    ),
+    makeNote(
+      {
+        id: "legacy-bold",
+        title: "Plain title",
+        content: "**Bold** body\nMore text",
+        tags: ["archive"],
+        createdAt: minutesAgo(60, now),
+        updatedAt: minutesAgo(5, now),
+      },
+      now,
+    ),
+  ];
+}
+
+export const LEGACY_NOTE_IDS = [
+  "legacy-plan",
+  "legacy-empty",
+  "legacy-same",
+  "legacy-bold",
+];
+
+/**
+ * Seed v0.2 (already migrated) notes: the Markdown fixtures are written
+ * together with the current schema version so the app does not migrate them.
  */
 export async function seedNotes(page: Page, notes: Note[]): Promise<void> {
   await page.addInitScript(
-    ({ key, value }) => {
-      if (window.localStorage.getItem(key) === null) {
-        window.localStorage.setItem(key, value);
+    ({ notesKey, versionKey, notesJson, version }) => {
+      if (window.localStorage.getItem(notesKey) === null) {
+        window.localStorage.setItem(notesKey, notesJson);
+        window.localStorage.setItem(versionKey, version);
       }
     },
-    { key: NOTES_STORAGE_KEY, value: JSON.stringify(notes) },
+    {
+      notesKey: NOTES_STORAGE_KEY,
+      versionKey: SCHEMA_VERSION_KEY,
+      notesJson: JSON.stringify(notes),
+      version: CURRENT_SCHEMA_VERSION,
+    },
+  );
+}
+
+/**
+ * Seed legacy v0.1 notes: no schema version key, so the browser fallback runs
+ * its v1 -> v2 migration on first read (title -> leading H1, tags untouched).
+ */
+export async function seedLegacyNotes(
+  page: Page,
+  notes: Note[],
+): Promise<void> {
+  await page.addInitScript(
+    ({ notesKey, versionKey, notesJson }) => {
+      if (window.localStorage.getItem(notesKey) === null) {
+        window.localStorage.setItem(notesKey, notesJson);
+        window.localStorage.removeItem(versionKey);
+      }
+    },
+    {
+      notesKey: NOTES_STORAGE_KEY,
+      versionKey: SCHEMA_VERSION_KEY,
+      notesJson: JSON.stringify(notes),
+    },
   );
 }
 
@@ -127,11 +335,26 @@ export async function openSeededApp(
   return notes;
 }
 
+export async function openLegacyApp(
+  page: Page,
+  notes: Note[] = makeLegacyNotes(),
+): Promise<Note[]> {
+  await seedLegacyNotes(page, notes);
+  await openApp(page);
+  return notes;
+}
+
 export async function readStoredNotes(page: Page): Promise<Note[]> {
   return page.evaluate((key) => {
     const raw = window.localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as Note[]) : [];
   }, NOTES_STORAGE_KEY);
+}
+
+export async function readStoredSchemaVersion(
+  page: Page,
+): Promise<string | null> {
+  return page.evaluate((key) => window.localStorage.getItem(key), SCHEMA_VERSION_KEY);
 }
 
 export async function readStoredSettings(
@@ -198,6 +421,127 @@ export async function expectListOrder(
     )
     .toEqual(expectedIds);
 }
+
+/**
+ * Wait until the browser-fallback notes in localStorage satisfy a predicate.
+ * Returns the matching stored notes.
+ */
+export async function waitForStoredNotes(
+  page: Page,
+  predicate: (notes: Note[]) => boolean,
+  message = "stored notes should match the predicate",
+  timeout = 10_000,
+): Promise<Note[]> {
+  let matched: Note[] = [];
+
+  await expect
+    .poll(
+      async () => {
+        matched = await readStoredNotes(page);
+        return predicate(matched);
+      },
+      { message, timeout },
+    )
+    .toBe(true);
+
+  return matched;
+}
+
+/** Wait until a stored note contains the expected field values (deep equality). */
+export async function expectStoredNote(
+  page: Page,
+  noteId: string,
+  expected: Partial<Pick<Note, "title" | "content" | "tags">>,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const note = (await readStoredNotes(page)).find(
+          (candidate) => candidate.id === noteId,
+        );
+
+        if (!note) {
+          return null;
+        }
+
+        return Object.fromEntries(
+          Object.keys(expected).map((key) => [key, note[key as keyof Note]]),
+        );
+      },
+      {
+        message: `stored note ${noteId} should match ${JSON.stringify(expected)}`,
+        timeout: 10_000,
+      },
+    )
+    .toEqual(expected);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Markdown editor helpers                                                    */
+/* -------------------------------------------------------------------------- */
+
+export function editorInput(page: Page): Locator {
+  return page.getByTestId("markdown-editor-input");
+}
+
+/** Visible CodeMirror document text (lines joined with "\n"). */
+export async function editorText(page: Page): Promise<string> {
+  return page.evaluate(() =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        ".markdown-editor .cm-content .cm-line",
+      ),
+    ]
+      .map((line) => {
+        const clone = line.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll(".cm-placeholder").forEach((node) => node.remove());
+        return clone.textContent ?? "";
+      })
+      .join("\n"),
+  );
+}
+
+/** Focus the editor at the end of the document. */
+export async function focusEditorAtEnd(page: Page): Promise<void> {
+  await editorInput(page).click();
+  await page.keyboard.press("Control+End");
+}
+
+/** Append text at the end of the document (newlines are inserted as text). */
+export async function appendToEditor(page: Page, text: string): Promise<void> {
+  await focusEditorAtEnd(page);
+  await page.keyboard.insertText(text);
+}
+
+/** Replace the entire Markdown document with new content. */
+export async function setEditorContent(
+  page: Page,
+  content: string,
+): Promise<void> {
+  await editorInput(page).click();
+  await page.keyboard.press("Control+a");
+
+  if (content.length > 0) {
+    await page.keyboard.insertText(content);
+  } else {
+    await page.keyboard.press("Backspace");
+  }
+}
+
+export async function expectEditorSaved(
+  page: Page,
+  timeout = 10_000,
+): Promise<void> {
+  await expect(page.getByTestId("editor-save-status")).toHaveAttribute(
+    "data-state",
+    "saved",
+    { timeout },
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Quick Search helpers                                                       */
+/* -------------------------------------------------------------------------- */
 
 export async function openQuickSearch(main: Page): Promise<Page> {
   const [popup] = await Promise.all([

@@ -3,6 +3,8 @@ import {
   STANDARD_NOTE_IDS,
   clickAndWaitForClose,
   expectResultIds,
+  makeNote,
+  minutesAgo,
   openApp,
   openQuickSearch,
   openSeededApp,
@@ -10,8 +12,8 @@ import {
   searchResult,
 } from "./helpers";
 
-test.describe("quick search window", () => {
-  test("shows recent notes with title, tags, time and excerpt for an empty query", async ({
+test.describe("quick search window (v0.2)", () => {
+  test("shows recent notes with derived title, tags, time and title-stripped plain-text excerpts", async ({
     page,
   }) => {
     const notes = await openSeededApp(page);
@@ -37,6 +39,7 @@ test.describe("quick search window", () => {
       "#work",
       "#ideas",
     ]);
+    // Title line is removed and Markdown markers are stripped from the excerpt.
     await expect(first.locator(".qs-result-excerpt")).toHaveText(
       "Alpha beta Second line Milk and honey",
     );
@@ -47,7 +50,6 @@ test.describe("quick search window", () => {
     await expect(time).toHaveAttribute("datetime", plan.updatedAt);
     expect((await time.innerText()).trim().length).toBeGreaterThan(0);
 
-    // Another result shows its own tags and excerpt.
     const second = searchResult(searchWindow, "note-shopping");
 
     await expect(second).toHaveAttribute("data-selected", "false");
@@ -62,11 +64,36 @@ test.describe("quick search window", () => {
       "Milk, eggs and bread",
     );
 
-    // The footer shows the configured shortcut and the navigation hints.
     const hint = searchWindow.getByTestId("quick-search-shortcut-hint");
 
     await expect(hint).toContainText("Ctrl + Alt + Space");
     await expect(hint).toContainText("opens Quick Search");
+  });
+
+  test("shows the derived Markdown title even when the cached title is stale", async ({
+    page,
+  }) => {
+    const notes = [
+      makeNote({
+        id: "note-stale",
+        title: "Stale cached title",
+        content: "# Derived title\n\nBody text",
+        tags: [],
+        createdAt: minutesAgo(20),
+        updatedAt: minutesAgo(1),
+      }),
+    ];
+
+    await openSeededApp(page, notes);
+    const searchWindow = await openQuickSearch(page);
+
+    await expectResultIds(searchWindow, ["note-stale"]);
+    await expect(searchWindow.locator(".qs-result-title")).toHaveText(
+      "Derived title",
+    );
+    await expect(searchWindow.locator(".qs-result-excerpt")).toHaveText(
+      "Body text",
+    );
   });
 
   test("filters by title/content and exact #tag, shows no results, and clears", async ({
@@ -104,16 +131,27 @@ test.describe("quick search window", () => {
     await input.fill("#workout");
     await expectResultIds(searchWindow, ["note-workout"]);
 
+    // A "#..." query searches tags, not Markdown heading text.
+    await input.fill("#读书笔记");
+    await expect(
+      searchWindow.getByTestId("quick-search-no-results"),
+    ).toBeVisible();
+    await expect(searchWindow.getByTestId("quick-search-result")).toHaveCount(0);
+
     // No match: the results container is replaced by the no-results state.
     await input.fill("zzz");
-    await expect(searchWindow.getByTestId("quick-search-no-results")).toBeVisible();
+    await expect(
+      searchWindow.getByTestId("quick-search-no-results"),
+    ).toBeVisible();
     await expect(
       searchWindow.getByTestId("quick-search-no-results"),
     ).toContainText("No results found");
     await expect(
       searchWindow.getByTestId("quick-search-no-results"),
     ).toContainText("zzz");
-    await expect(searchWindow.getByTestId("quick-search-results")).toHaveCount(0);
+    await expect(
+      searchWindow.getByTestId("quick-search-results"),
+    ).toHaveCount(0);
     await expect(searchWindow.getByTestId("quick-search-result")).toHaveCount(0);
     await expect(input).toHaveValue("zzz");
 
@@ -128,7 +166,7 @@ test.describe("quick search window", () => {
     ).toHaveCount(0);
   });
 
-  test("moves the highlight with the arrow keys (wrapping) and Enter opens the preview", async ({
+  test("moves the highlight with the arrow keys (wrapping) and Enter opens the rendered preview", async ({
     page,
   }) => {
     await openSeededApp(page);
@@ -185,7 +223,16 @@ test.describe("quick search window", () => {
 
     await searchClosed;
     await expect(preview.getByTestId("note-preview-window")).toBeVisible();
-    await expect(preview.locator(".preview-title")).toHaveText("Shopping list");
+    await expect(preview.getByTestId("preview-title")).toHaveText(
+      "Shopping list",
+    );
+    await expect(preview.getByTestId("preview-content")).toHaveAttribute(
+      "data-empty",
+      "false",
+    );
+    await expect(
+      preview.getByTestId("preview-content").locator(".markdown-body h1"),
+    ).toHaveCount(0);
     await expect(preview.getByTestId("preview-content")).toContainText(
       "Milk, eggs and bread",
     );
@@ -279,7 +326,9 @@ test.describe("quick search window", () => {
       "No notes yet",
     );
     await expect(searchWindow.getByTestId("quick-search-result")).toHaveCount(0);
-    await expect(searchWindow.getByTestId("quick-search-results")).toHaveCount(0);
+    await expect(
+      searchWindow.getByTestId("quick-search-results"),
+    ).toHaveCount(0);
 
     await input.fill("anything");
     await expect(
