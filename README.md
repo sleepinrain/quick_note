@@ -357,6 +357,7 @@ quick_note/
 
 ## 相关文档
 
+- [交接说明（接手开发先读）](HANDOFF.md)
 - [v0.2 设计说明：布局、Markdown 编辑器与标签](docs/design-notes-v0.2.md)
 - [v0.2.0 发布说明](docs/release-notes/v0.2.0.md)
 - [学习与开发路线总览](docs/learning-plan/00-路线总览.md)
